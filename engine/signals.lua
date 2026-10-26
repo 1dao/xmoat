@@ -2,7 +2,7 @@
 --
 -- Exports: signals_load, signals_save, signals_record, signals_list,
 --          signals_pending, signals_mark, signals_price_updater, signals_run,
---          signals_rule_ids, signals_daily, __signals_set_daily
+--          signals_rule_ids, signals_daily, signals_watch_returns, __signals_set_daily
 --
 -- A scan answers "who fired just now" and forgets. Kept, the same answers
 -- become a record that can be checked against what happened next: when each
@@ -145,6 +145,50 @@ end
 -- stock's price does not belong to one rule. Reading five thousand series
 -- once is the expensive part of a scan; doing it again for the record would
 -- be the same cost again.
+local function pct(now, base)
+    now, base = util_num(now), util_num(base)
+    if not now or not base or base <= 0 then return nil end
+    return (now / base - 1) * 100
+end
+
+-- Anchor all horizons to the addition day's bar, on the SAME adjusted series.
+-- A week/month means 5/20 subsequent trading bars, not calendar days.
+local function update_returns(s, bars)
+    if not bars or #bars == 0 then return end
+    local last = bars[#bars]
+    if s.last_date and last.date < s.last_date then return end
+    s.last_date, s.last_close = last.date, util_num(last.close)
+    for i, bar in ipairs(bars) do
+        if bar.date == s.added_date then
+            local base = util_num(bar.close)
+            if not base or base <= 0 then return end
+            s.returns = util_copy(s.returns)
+            for _, horizon in ipairs({ 1, 3, 5, 20 }) do
+                local target = bars[i + horizon]
+                if target then s.returns[tostring(horizon)] = pct(target.close, base) end
+            end
+            s.returns.latest = pct(last.close, base)
+            return
+        end
+    end
+end
+
+-- The manual watchlist uses the same close-to-close horizons. On weekends
+-- its baseline is the last trading bar on or before the addition date.
+function g_exports.signals_watch_returns(code, added_at)
+    local cached = quote_load(code)
+    if not cached or not cached.rows or not added_at then return nil end
+    local date = tostring(added_at):sub(1, 10)
+    local base
+    for _, bar in ipairs(cached.rows) do
+        if bar.date <= date then base = bar else break end
+    end
+    if not base then return nil end
+    local row = { added_date = base.date }
+    update_returns(row, cached.rows)
+    return row.returns, row.last_date, row.added_date
+end
+
 function g_exports.signals_price_updater()
     local by_code = {}
     for _, s in ipairs(doc.items) do
@@ -156,9 +200,7 @@ function g_exports.signals_price_updater()
         local last = list and bars and bars[#bars]
         if not last then return end
         for _, s in ipairs(list) do
-            if not s.last_date or last.date >= s.last_date then
-                s.last_date, s.last_close = last.date, util_num(last.close)
-            end
+            update_returns(s, bars)
         end
     end
 end
@@ -211,12 +253,6 @@ function g_exports.signals_record(rule, scan, source)
     return #added, held
 end
 
-local function pct(now, base)
-    now, base = util_num(now), util_num(base)
-    if not now or not base or base <= 0 then return nil end
-    return (now / base - 1) * 100
-end
-
 -- The record by signal day, newest first, with the two gains worked out on
 -- read. Stored order is the order things were ADDED, and a wider window adds
 -- older signals after newer ones; within one day, the order the scan gave.
@@ -240,11 +276,17 @@ function g_exports.signals_list(opts)
         return (a.seq or 0) < (b.seq or 0)
     end)
     local out, total = {}, #within
+    local prices = {}
     for i = 1, math.min(limit, total) do
         local s = within[i]
         local row = util_copy(s)
-        row.since_signal_pct = pct(s.last_close, s.signal_close)
-        row.since_added_pct = pct(s.last_close, s.added_close)
+        -- Read local prices only (once per stock), including records kept before
+        -- horizon returns existed. No network work on opening the watchlist.
+        if prices[s.code] == nil then prices[s.code] = quote_load(s.code) or false end
+        local cached = prices[s.code]
+        if cached then update_returns(row, cached.rows) end
+        row.since_signal_pct = pct(row.last_close, s.signal_close)
+        row.since_added_pct = pct(row.last_close, s.added_close)
         out[#out + 1] = row
     end
     local R = opts.rule and BY_ID[opts.rule]

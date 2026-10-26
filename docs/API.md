@@ -132,6 +132,10 @@ type Position = {                           // 持仓；设置后才推送点位
 type WatchEntry = { code: string, added_at: string, note?: string, band?: Band, position?: Position }
 
 type WatchItem = WatchEntry & {
+  returns?: { '1'?: number, '3'?: number, '5'?: number, '20'?: number, latest?: number },
+  returns_date?: string, added_date?: string, // 最新行情日、计算基准日
+  // 以加入日期当日或此前最近交易日收盘为基准，之后第1/3/5/20个交易日累计涨幅（%）。
+  // 读取本地前复权行情计算；未到期或缺少基准行情时字段缺省。
   summary?: {                 // 缺失表示还没抓取过
     name: string, industry?: string, template: Template,
     fetched_at: string, latest_report?: LatestReport,
@@ -501,6 +505,11 @@ type SubnewScan = {
 `hits` 是「现在就跌够了的」，`events` 是「最近才跌破的」——推送记的是后者，两者在同一趟
 日线上一起算出来。
 
+网页自选页分为手动自选、内置规则1（次新股）、内置规则2（横盘周线突破）。
+两个规则模块按规则读取本信号记录，同股按保留期内首次加入展示，再次命中不重置基准；
+每日检查命中的新信号自动出现，不修改手动自选列表。模块沿用 `SIGNALS_KEEP_DAYS` 的保留期。
+周期涨幅使用同一前复权序列，周/月按 5/20 个交易日；最新行情日不是今天时，页面显示实际日期。
+
 ```ts
 type SignalList = {
   rule?: 'breakout' | 'subnew',             // 给了 rule 才有；不给就是各规则混在一起
@@ -514,7 +523,10 @@ type SignalList = {
     signal_date: string, signal_close: number,   // 信号第一天
     added_at: string, added_close: number,       // 记下来的时间，以及当时的最新收盘
     last_date: string, last_close: number,       // 每次扫描顺手更新（哪条规则扫的都算）
-    since_signal_pct?: number, since_added_pct?: number,   // 读取时算
+    since_signal_pct?: number, since_added_pct?: number,   // 读取时算，保留原始记录价格作分母
+    returns?: { '1'?: number, '3'?: number, '5'?: number, '20'?: number, latest?: number },
+    // 加入日为第0日，之后第1/3/5/20个交易日的累计涨幅（百分数）；未到期缺省。
+    // 全部使用同一前复权序列中加入日收盘价为基准，latest 为截至最新交易日涨幅。
     // breakout 的字段：
     ma?: number, above?: number, width?: number, day_gain?: number,
     regime?: string,                        // 信号日大盘的状态

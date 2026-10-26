@@ -214,6 +214,18 @@ td .sub { display: block; color: var(--muted); font-size: 12px; }
 .watch-table .code { color: var(--muted); font-variant-numeric: tabular-nums; }
 .watch-table .name { font-weight: 600; }
 
+/* Compact watchlists: four-character names over codes; no accidental wrapping. */
+.compact-watch td { white-space: nowrap; }
+.compact-watch .col-name { width: 4em; min-width: 4em; }
+.compact-watch .col-name .name {
+  display: block; width: 4em; max-width: 4em;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.compact-watch .col-name .code { display: block; font-size: 12px; line-height: 1.5; }
+.compact-watch .col-actions .btn { display: block; margin-left: auto; }
+.compact-watch .col-actions .btn + .btn { margin-top: 2px; }
+
+
 .quality-table td:first-child, .quality-table th:first-child {
   position: sticky; left: 0; background: var(--surface); white-space: nowrap;
 }
@@ -347,13 +359,14 @@ td.date, td.nowrap { white-space: nowrap; }
 
 /* ── chart ───────────────────────────────────────────────────────────────── */
 
-.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
-.seg button {
+.seg { display: inline-flex; flex-wrap: wrap; margin-bottom: 12px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.seg button, .seg a {
   font: inherit; font-size: 13px; border: 0; background: var(--surface); color: var(--ink-2);
   padding: 4px 10px; min-height: 30px; cursor: pointer;
 }
-.seg button + button { border-left: 1px solid var(--border); }
-.seg button[aria-pressed="true"] { background: var(--surface-2); color: var(--ink); font-weight: 600; }
+.seg a { display: inline-flex; align-items: center; text-decoration: none; }
+.seg button + button, .seg a + a { border-left: 1px solid var(--border); }
+.seg button[aria-pressed="true"], .seg a[aria-current="page"] { background: var(--surface-2); color: var(--ink); font-weight: 600; }
 
 .chart { position: relative; width: 100%; }
 .chart svg { display: block; width: 100%; height: auto; overflow: visible; touch-action: pan-y; }

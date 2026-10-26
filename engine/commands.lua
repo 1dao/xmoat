@@ -51,7 +51,9 @@ local function install_watchlist()
         handler = function()
             local out = {}
             for _, e in ipairs(watch_list()) do
+                local returns, returns_date, added_date = signals_watch_returns(e.code, e.added_at)
                 out[#out + 1] = { code = e.code, added_at = e.added_at, note = e.note,
+                                  returns = returns, returns_date = returns_date, added_date = added_date,
                                   band = e.band and util_copy(e.band) or nil,
                                   summary = stock_summary(e.code) }
             end

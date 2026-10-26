@@ -2281,6 +2281,39 @@ local function test_market()
         ordered[#ordered] and ordered[#ordered].code, '600002')
     signals_mark(signals_pending(), 'skipped')
 
+    -- Forward horizons count trading bars, not elapsed calendar days, and
+    -- use the adjusted addition-day close instead of an old stored price.
+    local future_bars = { { date = today, close = 22 } }
+    for i = 1, 20 do
+        future_bars[#future_bars + 1] = { date = util_date_add_days(today, i * 2), close = 22 + i }
+    end
+    local update_prices = signals_price_updater()
+    update_prices('600002', { future_bars[1] })
+    local function horizon_row()
+        for _, s in ipairs(signals_list({}).items) do
+            if s.code == '600002' then return s end
+        end
+    end
+    eq('future horizons stay empty on the addition day', horizon_row().returns['1'], nil)
+    update_prices('600002', future_bars)
+    local horizons = horizon_row()
+    near('next trading day uses the adjusted baseline', horizons.returns['1'], (23 / 22 - 1) * 100, 1e-6)
+    near('three-day gain is cumulative from addition', horizons.returns['3'], (25 / 22 - 1) * 100, 1e-6)
+    near('weekly gain uses five trading bars', horizons.returns['5'], (27 / 22 - 1) * 100, 1e-6)
+    near('monthly gain uses twenty trading bars', horizons.returns['20'], (42 / 22 - 1) * 100, 1e-6)
+    near('latest return uses the same adjusted baseline', horizons.returns.latest, (42 / 22 - 1) * 100, 1e-6)
+    signals_save()
+    signals_load()
+    near('horizon returns survive reload', horizon_row().returns['20'], horizons.returns['20'], 1e-6)
+    update_prices('600002', { future_bars[1] })
+    eq('older prices cannot roll the record back', horizon_row().last_date, future_bars[#future_bars].date)
+    store_save('quote:600002', { rows = future_bars })
+    local manual_returns = signals_watch_returns('600002', today .. 'T12:00:00')
+    near('manual watchlist shares the same horizon calculation', manual_returns['3'], horizons.returns['3'], 1e-6)
+    eq('a watch added before available prices has no invented baseline',
+        signals_watch_returns('600002', util_date_add_days(today, -1)), nil)
+    util_file_remove(store_dir() .. '/quotes/600002.json')
+
     __notify_set_channels(nil)
     __net_set_transport(nil)
     __signals_set_daily(false)

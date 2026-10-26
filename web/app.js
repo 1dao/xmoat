@@ -167,7 +167,8 @@
     }
     if (page === 'review') return renderReview(token);
     if (page === 'commodities') return renderCommodities(token);
-    return renderWatchlist(token);
+    return renderWatchlist(token, location.hash === '#/watch/subnew' ? 'subnew'
+      : location.hash === '#/watch/breakout' ? 'breakout' : 'manual');
   }
 
   function stale(token) { return token !== renderToken; }
@@ -199,8 +200,21 @@
 
   // ── watchlist ──────────────────────────────────────────────────────────────
 
-  async function renderWatchlist(token) {
-    document.title = 'xmoat 护城河';
+  function watchTabs(selected) {
+    return h('div', { class: 'seg', role: 'navigation', 'aria-label': '自选分组' },
+      ...[['manual', '手动自选', '#/'], ['subnew', '内置规则1（次新股）', '#/watch/subnew'],
+        ['breakout', '内置规则2（横盘周线突破）', '#/watch/breakout']].map(([id, label, href]) =>
+        h('a', { href, text: label, 'aria-current': id === selected ? 'page' : 'false' })));
+  }
+
+  async function renderWatchlist(token, selected = 'manual') {
+    document.title = '自选 · xmoat';
+    const tabs = watchTabs(selected);
+    if (selected !== 'manual') {
+      const record = signalsCard(token, selected, true);
+      setView(h('div', { class: 'page-head' }, h('h1', { text: '自选' })), tabs, record.node);
+      return;
+    }
     setView(loading());
     let items;
     try { items = await api('GET', '/api/v1/watchlist'); }
@@ -223,16 +237,17 @@
       items.length ? refreshAll : null);
 
     if (!items.length) {
-      setView(head, h('div', { class: 'card empty' },
+      setView(head, tabs, h('div', { class: 'card empty' },
         h('p', { text: '还没有自选股。' }),
         h('p', { class: 'muted', text: '在右上角输入 A 股代码加入，例如 600519（贵州茅台）、000001（平安银行）。' })));
       return;
     }
 
     const rows = items.map(item => watchRow(item));
-    const table = h('table', { class: 'watch-table' },
+    const table = h('table', { class: 'watch-table compact-watch' },
       h('thead', {}, h('tr', {},
         h('th', { text: '股票' }),
+        h('th', { text: '板块' }),
         h('th', { class: 'r', text: '收盘' }),
         h('th', { class: 'r', text: 'PE（TTM）' }),
         h('th', { text: 'PE 历史分位' }),
@@ -241,9 +256,12 @@
         h('th', { class: 'r', text: '股息率' }),
         h('th', { text: '你的区间' }),
         h('th', { class: 'r', text: '注意' }),
+        ...['次日涨幅', '三日涨幅', '周涨幅', '月涨幅', '截至最新涨幅'].map(text => h('th', { class: 'r', text })),
         h('th', { text: '' }))),
       h('tbody', {}, rows));
-    setView(head, h('div', { class: 'card' }, h('div', { class: 'table-wrap' }, table)));
+    setView(head, tabs, h('p', { class: 'muted small', text:
+      '涨幅以加入日收盘价为基准（非交易日取此前最近收盘），按之后第 1 / 3 / 5 / 20 个交易日计算；未到期或缺行情显示 —。截至最新涨幅的行情日期显示在该列。' }),
+      h('div', { class: 'card' }, h('div', { class: 'table-wrap' }, table)));
   }
 
   function watchRow(item) {
@@ -269,14 +287,18 @@
     });
 
     const nameCell = h('td', { class: 'col-name' },
-      h('span', { class: 'name', text: s ? s.name : '（尚未获取数据）' }), ' ',
-      h('span', { class: 'code', text: item.code }),
-      h('span', { class: 'sub', text: s ? [s.industry, s.date && ('估值 ' + s.date)].filter(Boolean).join(' · ') : '点“刷新”获取数据' }));
+      h('span', { class: 'name', text: s ? s.name : '尚未获取', title: s ? s.name : '尚未获取数据' }),
+      h('span', { class: 'code', text: item.code }));
 
+    const gains = [['1', '次日涨幅'], ['3', '三日涨幅'], ['5', '周涨幅'], ['20', '月涨幅'], ['latest', '截至最新涨幅']]
+      .map(([key, label]) => h('td', { class: 'r num', 'data-label': label },
+        fmtGain((item.returns || {})[key]),
+        key === 'latest' ? h('span', { class: 'sub', text: item.returns_date || '' }) : null));
     const actions = h('td', { class: 'col-actions r' }, refresh, remove);
     if (!s) {
       return h('tr', { onclick: open }, nameCell,
-        h('td', { colspan: '8', class: 'muted', text: '' }), actions);
+        h('td', { 'data-label': '板块', text: '—' }),
+        h('td', { colspan: '8', class: 'muted', text: '点“刷新”获取数据' }), ...gains, actions);
     }
     const pe = s.pe_ttm || {}, pb = s.pb || {};
     const band = s.band;
@@ -285,6 +307,7 @@
 
     return h('tr', { onclick: open, tabindex: '0', onkeydown: e => { if (e.key === 'Enter') open(); } },
       nameCell,
+      h('td', { 'data-label': '板块', text: s.industry || '—' }),
       h('td', { class: 'r num', 'data-label': '收盘', text: fmtNum(s.close) }),
       h('td', { class: 'r num', 'data-label': 'PE（TTM）', text: fmtNum(pe.value, 1) }),
       h('td', { 'data-label': 'PE 分位（全部 / 近 5 年）' }, percentileMeter(pe.percentile_all),
@@ -296,7 +319,7 @@
         ? h('span', { class: 'pos-' + band.position, text: POSITION[band.position] || '' })
         : h('span', { class: 'muted', text: '未设置' })),
       h('td', { class: 'r', 'data-label': '注意' }, warn),
-      actions);
+      ...gains, actions);
   }
 
   // ── one stock ──────────────────────────────────────────────────────────────
@@ -1523,13 +1546,14 @@
 
   // `rule` narrows the record to this one rule's tab — each rule keeps its
   // own signal history, so 内置规则1's card never shows 内置规则2's finds.
-  function signalsCard(token, rule) {
+  function signalsCard(token, rule, collection = false) {
     const box = h('section', { class: 'card' });
     let days = Number(storage(s => s.getItem(SIGNAL_DAYS_KEY))) || 30;
 
     async function load() {
       let res;
-      try { res = await api('GET', '/api/v1/signals?rule=' + rule + '&days=' + days); }
+      try { res = await api('GET', '/api/v1/signals?rule=' + rule + '&days=' +
+        (collection ? '3650&limit=5000' : days)); }
       catch (e) {
         if (stale(token)) return;
         box.textContent = '';
@@ -1537,6 +1561,16 @@
         return;
       }
       if (stale(token)) return;
+      if (collection) {
+        // One stock per module. A later signal must not reset its entry date.
+        const first = new Map();
+        for (const s of res.items) {
+          const old = first.get(s.code);
+          if (!old || s.seq < old.seq) first.set(s.code, s);
+        }
+        res.items = [...first.values()].sort((a, b) => b.seq - a.seq);
+        res.total = res.count = res.items.length;
+      }
       render(res);
     }
 
@@ -1552,9 +1586,12 @@
           } }));
       }
       box.append(h('div', { class: 'card-head' },
-        h('h2', { text: '信号记录' }),
-        h('span', { class: 'muted', text: `${res.total} 只 · 按信号日，新的在前` }),
-        h('span', { class: 'spacer' }), seg));
+        h('h2', { text: collection ? (rule === 'subnew' ? '内置规则1（次新股）' : '内置规则2（横盘周线突破）') : '信号记录' }),
+        h('span', { class: 'muted', text: `${res.total} 只 · ${collection ? '按首次加入，新的在前' : '按信号日，新的在前'}` }),
+        h('span', { class: 'spacer' }), collection ? null : seg));
+      box.append(h('p', { class: 'muted small', text:
+        '以加入时最新交易日的收盘价为基准，次日 / 三日 / 周 / 月为之后第 1 / 3 / 5 / 20 个交易日的累计涨幅，未到期显示 —。截至最新涨幅随每日筛选更新，行情日期见“最新”。' +
+        (collection ? '每日默认规则筛选命中后自动归入本模块，不混入手动自选；同股再次命中不重置加入时间。仅保留信号记录保留期内的数据。' : '') }));
 
       const run = res.last_run;
       box.append(h('p', { class: 'muted small', text:
@@ -1568,12 +1605,14 @@
           '这段时间里还没有记录。用默认参数点一次“筛选全市场”，或者等收盘后的检查。' }));
         return;
       }
-      box.append(h('div', { class: 'table-wrap' }, h('table', { class: 'watch-table' },
+      box.append(h('div', { class: 'table-wrap' }, h('table', { class: 'watch-table compact-watch' },
         h('thead', {}, h('tr', {},
-          h('th', { text: '股票' }), h('th', { text: '信号日' }), h('th', { text: '大盘' }),
+          h('th', { text: '股票' }), h('th', { text: '板块' }),
+          h('th', { text: '信号日' }), h('th', { text: '大盘' }),
           h('th', { text: '加入' }),
           h('th', { class: 'r', text: '信号日收盘' }), h('th', { class: 'r', text: '最新' }),
-          h('th', { class: 'r', text: '信号日以来' }), h('th', { class: 'r', text: '加入以来' }),
+          h('th', { class: 'r', text: '信号日以来' }),
+          ...['次日涨幅', '三日涨幅', '周涨幅', '月涨幅', '截至最新涨幅'].map(text => h('th', { class: 'r', text })),
           h('th', { class: 'r', text: 'ROE' }), h('th', { text: '' }))),
         h('tbody', {}, res.items.map(signalRow)))));
       if (res.count < res.total) {
@@ -1589,9 +1628,9 @@
   function signalRow(s) {
     const open = () => { location.hash = '#/stock/' + s.code; };
     return h('tr', { onclick: open, tabindex: '0', onkeydown: e => { if (e.key === 'Enter') open(); } },
-      h('td', { class: 'col-name' }, h('span', { class: 'name', text: s.name || s.code }), ' ',
-        h('span', { class: 'code', text: s.code }),
-        h('span', { class: 'sub', text: s.industry || '' })),
+      h('td', { class: 'col-name' }, h('span', { class: 'name', text: s.name || s.code, title: s.name || s.code }),
+        h('span', { class: 'code', text: s.code })),
+      h('td', { 'data-label': '板块', text: s.industry || '—' }),
       h('td', { class: 'date', 'data-label': '信号日', text: s.signal_date }),
       h('td', { 'data-label': '大盘', text: (REGIME_WORD[s.regime] || '—') + (s.pushed === 'held' ? '，未推送' : '') }),
       h('td', { class: 'date', 'data-label': '加入', text: fmtTime(s.added_at) }),
@@ -1599,7 +1638,9 @@
       h('td', { class: 'r num date', 'data-label': '最新' },
         fmtNum(s.last_close), h('span', { class: 'sub', text: s.last_date || '' })),
       h('td', { class: 'r num', 'data-label': '信号日以来', text: fmtGain(s.since_signal_pct) }),
-      h('td', { class: 'r num', 'data-label': '加入以来', text: fmtGain(s.since_added_pct) }),
+      ...[['1', '次日涨幅'], ['3', '三日涨幅'], ['5', '周涨幅'], ['20', '月涨幅']].map(([key, label]) =>
+        h('td', { class: 'r num', 'data-label': label, text: fmtGain((s.returns || {})[key]) })),
+      h('td', { class: 'r num', 'data-label': '截至最新涨幅', text: fmtGain((s.returns || {}).latest ?? s.since_added_pct) }),
       h('td', { class: 'r num', 'data-label': 'ROE', text: fmtPct(s.roe) }),
       h('td', { class: 'r col-actions' }, watchButton(s)));
   }
