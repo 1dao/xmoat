@@ -371,8 +371,9 @@ function g_exports.insight_generate(code)
     local ok, result, ecode, emsg = pcall(function()
         local a = stock_analysis(code)
         local facts = insight_facts(a, record)
-        local conf = llm_config()
-        local answer, cerr_code, cerr = llm_chat(insight_request(facts, conf.provider))
+        local answer, cerr_code, cerr = llm_chat(function(provider)
+            return insight_request(facts, provider)
+        end)
         if not answer then return nil, cerr_code, cerr end
         local parsed, perr = insight_parse(answer.text)
         local reviews = record.business and record.business.reviews or {}

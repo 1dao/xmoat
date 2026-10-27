@@ -41,29 +41,51 @@ end
 
 -- The active configuration, or nil when no provider is set up.
 -- { provider, base, key, model, max_tokens, timeout_ms, proxy, effort, fallbacks }
-function g_exports.llm_config()
-    if override ~= nil then return override or nil end
-    local provider = cfg_get('LLM_PROVIDER', ''):lower()
-    local key = cfg_get('LLM_API_KEY', '')
+local function read_config(suffix)
+    local function get(name, default) return cfg_get('LLM_' .. name .. suffix, default) end
+    local provider = get('PROVIDER', ''):lower()
+    local key = get('API_KEY', '')
     if provider == '' or key == '' then return nil end
     if provider ~= 'anthropic' and provider ~= 'openai' then return nil end
-    local model = cfg_get('LLM_MODEL', '')
+    local model = get('MODEL', '')
     if model == '' then
         if provider ~= 'anthropic' then return nil end
         model = ANTHROPIC_MODEL
     end
-    local base = cfg_get('LLM_BASE_URL', '')
+    local base = get('BASE_URL', '')
     if base == '' then base = provider == 'anthropic' and ANTHROPIC_BASE or 'https://api.openai.com/v1' end
-    local effort = cfg_get('LLM_EFFORT', '')
-    local proxy = cfg_get('LLM_PROXY', '')
+    local effort = get('EFFORT', '')
+    local proxy = get('PROXY', cfg_get('LLM_PROXY', ''))
     return {
         provider = provider, base = (base:gsub('/+$', '')), key = key, model = model,
-        max_tokens = cfg_int('LLM_MAX_TOKENS', 16000),
-        timeout_ms = cfg_int('LLM_TIMEOUT_MS', 180000),
+        max_tokens = cfg_int('LLM_MAX_TOKENS' .. suffix, cfg_int('LLM_MAX_TOKENS', 16000)),
+        timeout_ms = cfg_int('LLM_TIMEOUT_MS' .. suffix, cfg_int('LLM_TIMEOUT_MS', 180000)),
         proxy = proxy ~= '' and proxy or nil,
         effort = effort ~= '' and effort or nil,
-        fallbacks = provider == 'anthropic' and cfg_bool('LLM_FALLBACKS', true),
+        fallbacks = provider == 'anthropic' and cfg_bool('LLM_FALLBACKS' .. suffix, suffix == ''),
     }
+end
+
+-- Numbered backups have independent credentials; never inherit the primary key.
+function g_exports.llm_config()
+    if override ~= nil then return override or nil end
+    local conf = read_config('')
+    if not conf then return nil end
+    conf.backups = {}
+    local i = 1
+    while true do
+        local suffix = tostring(i)
+        local present = false
+        for _, field in ipairs({ 'PROVIDER', 'API_KEY', 'MODEL', 'BASE_URL',
+                                 'MAX_TOKENS', 'TIMEOUT_MS', 'PROXY', 'EFFORT', 'FALLBACKS' }) do
+            if cfg_get('LLM_' .. field .. suffix, '') ~= '' then present = true; break end
+        end
+        if not present then break end
+        local backup = read_config(suffix)
+        if backup then conf.backups[#conf.backups + 1] = backup end
+        i = i + 1
+    end
+    return conf
 end
 
 -- What a client may see: never the key.
@@ -154,18 +176,37 @@ function g_exports.llm_parse(conf, resp, doc)
              usage = { input_tokens = util_num(u.prompt_tokens), output_tokens = util_num(u.completion_tokens) } }
 end
 
--- COROUTINE-ONLY. One request. Returns the parsed answer, or nil plus
--- (error code, message) with codes from engine/api.lua.
+-- COROUTINE-ONLY. Try the primary, then each configured backup once.
+-- A factory rebuilds protocol-specific prompts when switching providers.
 function g_exports.llm_chat(req)
-    local conf = llm_config()
-    if not conf then return nil, 'unavailable', llm_status().hint end
-    local call = llm_build(conf, req)
-    local resp, doc_or_err = net_post_json(call.url, call.body,
-        { headers = call.headers, timeout_ms = conf.timeout_ms, proxy = conf.proxy })
-    if not resp then return nil, 'upstream', '大模型请求失败：' .. tostring(doc_or_err) end
-    local out, err = llm_parse(conf, resp, doc_or_err)
-    if not out then return nil, 'upstream', '大模型：' .. tostring(err) end
-    out.provider = conf.provider
-    out.model = out.model or conf.model
-    return out
+    local primary = llm_config()
+    if not primary then return nil, 'unavailable', llm_status().hint end
+    local configs = { primary }
+    for _, conf in ipairs(primary.backups or {}) do configs[#configs + 1] = conf end
+    local failures = {}
+    for i, conf in ipairs(configs) do
+        local request = type(req) == 'function' and req(conf.provider) or req
+        local call = llm_build(conf, request)
+        local resp, doc_or_err = net_post_json(call.url, call.body,
+            { headers = call.headers, timeout_ms = conf.timeout_ms, proxy = conf.proxy })
+        local out, err
+        if resp then out, err = llm_parse(conf, resp, doc_or_err)
+        else err = '请求失败：' .. tostring(doc_or_err) end
+        if out then
+            out.provider = conf.provider
+            out.model = out.model or conf.model
+            return out
+        end
+        -- Upstream bodies may echo credentials. Redact every configured key.
+        err = tostring(err)
+        for _, c in ipairs(configs) do
+            if c.key and c.key ~= '' then
+                local pattern = c.key:gsub('(%W)', '%%%1')
+                err = err:gsub(pattern, '[REDACTED]')
+            end
+        end
+        failures[#failures + 1] = conf.provider .. '/' .. conf.model .. '：' .. err
+        cfg_log_warn('LLM attempt %d/%d failed: %s', i, #configs, failures[#failures])
+    end
+    return nil, 'upstream', '大模型调用失败：' .. table.concat(failures, '；')
 end

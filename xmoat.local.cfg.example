@@ -56,3 +56,15 @@
 # LLM_BASE_URL=https://api.deepseek.com/v1
 # LLM_MODEL=deepseek-chat
 # LLM_FALLBACKS=0
+
+
+# 自动故障转移（与 Claude 的 LLM_FALLBACKS 无关）：主模型失败后顺序尝试。
+# 每次请求重新从主模型开始；每个模型最多尝试一次，可能产生额外费用。
+# 编号从 1 开始连续递增，无需填写数量；遇到未配置的编号即停止读取。
+# 配置不完整的条目会跳过；每个备用模型必须独立填写密钥和模型。
+# 修改配置需要重启服务；不要重复填写同名 LLM_*，因为第一次出现的值生效。
+# LLM_PROVIDER1=openai
+# LLM_API_KEY1=nvapi-...
+# LLM_BASE_URL1=https://integrate.api.nvidia.com/v1
+# LLM_MODEL1=nvidia/nemotron-3-ultra-550b-a55b
+# LLM_FALLBACKS1=0

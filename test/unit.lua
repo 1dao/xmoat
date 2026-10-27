@@ -2461,6 +2461,30 @@ end
 
 local function test_llm()
     section('language model protocols')
+    -- Isolated configuration store: discovery needs no count and has no old cap.
+    do
+        local values = { LLM_PROVIDER = 'openai', LLM_API_KEY = 'primary-key', LLM_MODEL = 'primary' }
+        for i = 1, 12 do
+            local suffix = tostring(i)
+            values['LLM_PROVIDER' .. suffix] = 'openai'
+            values['LLM_API_KEY' .. suffix] = 'key-' .. i
+            values['LLM_MODEL' .. suffix] = 'model-' .. i
+        end
+        values.LLM_API_KEY2 = nil -- incomplete, not the end of the list
+        local exports = {}
+        local env = setmetatable({ g_exports = exports,
+            cfg_get = function(k, d) return values[k] or d end,
+            cfg_int = function(k, d) return tonumber(values[k]) or d end,
+            cfg_bool = function(k, d) if values[k] == nil then return d end; return values[k] == '1' end,
+        }, { __index = _ENV })
+        assert(loadfile('engine/llm.lua', 't', env))()
+        local conf = exports.llm_config()
+        eq('backup discovery needs no count', #conf.backups, 11)
+        eq('incomplete backup does not hide later entries', conf.backups[2].model, 'model-3')
+        eq('discovery supports more than ten backups', conf.backups[11].model, 'model-12')
+        values.LLM_PROVIDER1, values.LLM_API_KEY1, values.LLM_MODEL1 = nil, nil, nil
+        eq('discovery stops at the first absent block', #exports.llm_config().backups, 0)
+    end
     local ac = { provider = 'anthropic', base = 'https://api.anthropic.com', key = 'k', model = 'claude-opus-5',
                  max_tokens = 16000, fallbacks = true }
     local req = llm_build(ac, { system = 's', messages = { { role = 'user', content = 'q' } }, schema = { type = 'object' } })
@@ -2601,6 +2625,60 @@ local function test_insight()
     check('the new annual report is an alert', kinds.report and kinds.report.period == '2026-12-31')
     check('and so is its reading', kinds.insight and kinds.insight.detail:find('护城河：强', 1, true),
         kinds.insight and kinds.insight.detail)
+
+    -- Primary failures fall through to an independently authenticated provider.
+    local primary = { provider = 'anthropic', base = 'https://primary.test',
+        key = 'primary-secret', model = 'primary', max_tokens = 1000, timeout_ms = 1000,
+        backups = { { provider = 'openai', base = 'https://backup.test/v1',
+            key = 'backup-secret', model = 'backup', max_tokens = 1000, timeout_ms = 1000 } } }
+    __llm_set_config(primary)
+    local fail_all, attempts, primary_status = false, 0, 429
+    __net_set_transport(function(url, opts)
+        attempts = attempts + 1
+        if url:find('primary.test', 1, true) then
+            if primary_status == 0 then return nil, 'timeout primary-secret' end
+            return { status = primary_status, body = util_json_encode({ error = { message = 'quota primary-secret' } }) }
+        end
+        eq('backup has its own credentials', opts.headers.Authorization, 'Bearer backup-secret')
+        local body = util_json_decode(opts.body)
+        check('cross-provider fallback rebuilds JSON prompt',
+            body.messages[2].content:find('只输出一个 JSON 对象', 1, true))
+        if fail_all then
+            return { status = 503, body = 'backup-secret unavailable' }
+        end
+        return { status = 200, body = util_json_encode({ model = 'backup',
+            choices = { { message = { content = INSIGHT_JSON }, finish_reason = 'stop' } } }) }
+    end)
+    for _, status in ipairs({ 402, 401, 429, 500, 0 }) do
+        attempts, primary_status = 0, status
+        local fallback = api_call('insight.generate', { code = '600519' })
+        check('fallback succeeds after status ' .. status, fallback.ok)
+        eq('each endpoint tried once', attempts, 2)
+        eq('actual model is recorded', fallback.ok and fallback.data.model, 'backup')
+        eq('actual provider is recorded', fallback.ok and fallback.data.provider, 'openai')
+    end
+    -- A healthy primary must not spend requests on any backup.
+    attempts = 0
+    __net_set_transport(function(url, opts)
+        attempts = attempts + 1
+        return { status = 200, body = util_json_encode({ stop_reason = 'end_turn',
+            content = { { type = 'text', text = INSIGHT_JSON } } }) }
+    end)
+    local healthy = api_call('insight.generate', { code = '600519' })
+    eq('healthy primary succeeds', healthy.ok, true)
+    eq('healthy primary does not call backup', attempts, 1)
+    __net_set_transport(function(url, opts)
+        attempts = attempts + 1
+        return { status = 503, body = 'primary-secret backup-secret unavailable' }
+    end)
+    fail_all, attempts = true, 0
+    local failed = api_call('insight.generate', { code = '600519' })
+    eq('all failed is upstream', failed.error.code, 'upstream')
+    eq('all failed attempts remain bounded', attempts, 2)
+    check('error hides primary key', not failed.error.message:find('primary-secret', 1, true))
+    check('error hides backup key', not failed.error.message:find('backup-secret', 1, true))
+    check('all failed identifies both models', failed.error.message:find('anthropic/primary', 1, true)
+        and failed.error.message:find('openai/backup', 1, true))
 
     __net_set_transport(nil)
     __notify_set_channels(nil)
