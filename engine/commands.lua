@@ -54,6 +54,7 @@ local function install_watchlist()
                 local returns, returns_date, added_date = signals_watch_returns(e.code, e.added_at)
                 out[#out + 1] = { code = e.code, added_at = e.added_at, note = e.note,
                                   returns = returns, returns_date = returns_date, added_date = added_date,
+                                  position = e.position and util_copy(e.position) or nil,
                                   band = e.band and util_copy(e.band) or nil,
                                   summary = stock_summary(e.code) }
             end
@@ -68,7 +69,7 @@ local function install_watchlist()
             code = code_param(),
             note = { type = 'string', doc = '备注' },
             band = { type = 'object', doc = '合理估值区间 {metric, low, high}' },
-            position = { type = 'object', doc = '持仓 {shares, cost}；设置后才推送点位与技术面提醒' },
+            position = { type = 'object', doc = '持仓 {shares, cost, since?}；设置后才推送点位与技术面提醒' },
         },
         handler = function(p)
             local code, err = security_code(p.code)
@@ -86,7 +87,7 @@ local function install_watchlist()
             band = { type = 'object', nullable = true,
                      doc = '{metric: pe_ttm|pb|ps_ttm|pcf_ttm, low, high}，字段为 null 表示清除' },
             position = { type = 'object', nullable = true,
-                         doc = '{shares, cost}；设置后才推送点位与技术面提醒，null 表示清仓' },
+                         doc = '{shares, cost, since?}，since 为 UTC 时间；设置后才推送点位与技术面提醒，null 表示清仓' },
         },
         handler = function(p)
             local code, err = security_code(p.code)

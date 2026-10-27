@@ -150,6 +150,7 @@
     // first one rather than 404ing.
     const rm = location.hash.match(/^#\/screen\/rules(?:\/(\d+))?$/);
     const page = m ? 'stock'
+      : location.hash === '#/positions' ? 'positions'
       : location.hash === '#/alerts' ? 'alerts'
       : location.hash === '#/screen' || rm ? 'screen'
       : location.hash === '#/review' ? 'review'
@@ -160,6 +161,7 @@
       else link.removeAttribute('aria-current');
     }
     if (m) return renderStock(m[1], token);
+    if (page === 'positions') return renderPositions(token);
     if (page === 'alerts') return renderAlerts(token);
     if (page === 'screen') {
       const tab = rm ? (BUILTIN_TABS[(Number(rm[1]) || 1) - 1] || BUILTIN_TABS[0]).id : 'custom';
@@ -199,6 +201,101 @@
   }
 
   // ── watchlist ──────────────────────────────────────────────────────────────
+
+  async function renderPositions(token) {
+    document.title = '持仓 · xmoat';
+    setView(loading());
+    let items;
+    try { items = await api('GET', '/api/v1/watchlist'); }
+    catch (e) { if (!stale(token)) setView(errorCard(e, route)); return; }
+    if (stale(token)) return;
+    const held = items.filter(item => item.position);
+    const code = h('input', { placeholder: '例如 600519', required: true, pattern: '[0-9]{6}', maxlength: '6', 'aria-label': '股票代码' });
+    const now = new Date();
+    const localTime = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+    const since = h('input', { type: 'datetime-local', step: '1', required: true, value: localTime, 'aria-label': '开始时间' });
+    const cost = h('input', { type: 'number', step: 'any', min: '0.000001', placeholder: '默认最近可用行情价格', 'aria-label': '持仓价' });
+    const priceNote = h('p', { class: 'muted small', text: '默认价格使用最近可用日线收盘价，并非实时成交价；可手动修改。开始时间按本地时区填写。新增持仓也会加入自选，删除持仓不移除自选。' });
+    let priceRequest = 0;
+    code.addEventListener('input', () => { priceRequest++; cost.value = ''; });
+    async function defaultPrice(value) {
+      const quotes = await api('GET', `/api/v1/stocks/${enc(value)}/quotes?days=1`);
+      const row = (quotes.rows || []).slice(-1)[0];
+      if (!row || !isNum(row.close) || row.close <= 0) throw new Error('没有可用行情，请手动填写持仓价');
+      return row;
+    }
+    code.addEventListener('change', async () => {
+      const value = code.value.trim();
+      if (!/^[0-9]{6}$/.test(value)) return;
+      const request = ++priceRequest;
+      try {
+        const row = await defaultPrice(value);
+        if (request !== priceRequest || stale(token)) return;
+        if (!cost.value) cost.value = row.close;
+        priceNote.textContent = `默认价格：${fmtNum(row.close)}（${row.date} 收盘，非实时成交价），可手动修改。删除持仓不移除自选。`;
+      } catch (e) { if (request === priceRequest && !stale(token)) showStatus(e.message, true); }
+    });
+    const save = h('button', { type: 'submit', class: 'btn btn-primary', text: '添加持仓' });
+    const field = (label, input) => h('label', { class: 'field' }, h('span', { text: label }), input);
+    const form = h('form', { class: 'screen-form' }, field('股票代码', code), field('开始时间', since), field('持仓价（元）', cost),
+      h('div', { class: 'field field-actions' }, save));
+    form.addEventListener('submit', e => {
+      e.preventDefault();
+      busy(save, '保存中…', async () => {
+        const value = code.value.trim();
+        const date = new Date(since.value);
+        if (!Number.isFinite(date.getTime())) throw new Error('请填写有效的开始时间');
+        const price = cost.value === '' ? (await defaultPrice(value)).close : Number(cost.value);
+        if (!isNum(price) || price <= 0) throw new Error('持仓价必须大于 0');
+        const position = { cost: price, since: date.toISOString().replace('.000Z', 'Z') };
+        try { await api('POST', '/api/v1/watchlist', { code: value, position }); }
+        catch (err) {
+          if (err.code !== 'conflict') throw err;
+          if (items.some(item => item.code === value && item.position) && !window.confirm('该股票已有持仓，是否覆盖持仓价和开始时间？')) return;
+          await api('PATCH', `/api/v1/watchlist/${enc(value)}`, { position });
+        }
+        showStatus('持仓已保存，正在刷新行情与分析…');
+        try { await api('POST', `/api/v1/stocks/${enc(value)}/refresh`); showStatus('持仓已保存'); }
+        catch (err) { showStatus(`持仓已保存，但刷新失败：${err.message}`, true); }
+        if (!stale(token)) route();
+      });
+    });
+    const rows = held.map(item => {
+      const s = item.summary || {}, pos = item.position;
+      const remove = h('button', { class: 'btn btn-small btn-quiet', text: '删除' });
+      remove.addEventListener('click', () => {
+        if (!window.confirm(`删除 ${s.name || item.code} 的持仓？自选和历史数据将保留。`)) return;
+        busy(remove, '…', async () => {
+          await api('PATCH', `/api/v1/watchlist/${enc(item.code)}`, { position: null });
+          showStatus('已删除持仓，自选和历史数据已保留');
+          if (!stale(token)) route();
+        });
+      });
+      return h('tr', {},
+        h('td', {}, h('a', { href: '#/stock/' + item.code, text: s.name || item.code }), h('span', { class: 'sub', text: item.code })),
+        h('td', { text: fmtTime(pos.since) }), h('td', { class: 'r num', text: fmtNum(pos.cost) }),
+        h('td', { class: 'r num' }, fmtNum(s.close), h('span', { class: 'sub', text: s.date || '' })),
+        h('td', { class: 'r num', text: fmtPct(s.position && s.position.profit_pct) }), h('td', {}, remove));
+    });
+    const list = held.length ? h('div', { class: 'card table-wrap' }, h('table', { class: 'watch-table' },
+      h('thead', {}, h('tr', {}, ...['股票', '开始时间', '持仓价', '最新收盘价', '浮动盈亏', '操作'].map(text => h('th', { text })))),
+      h('tbody', {}, rows))) : h('div', { class: 'card empty', text: '还没有持仓，点击标题右侧的 + 添加。' });
+    const addPanel = h('section', { id: 'position-add-panel', class: 'card', hidden: true },
+      h('h2', { text: '添加持仓' }), form, priceNote);
+    const toggleAdd = h('button', { type: 'button', class: 'btn btn-small', text: '+',
+      'aria-label': '添加持仓', 'aria-expanded': 'false', 'aria-controls': 'position-add-panel' });
+    toggleAdd.addEventListener('click', () => {
+      addPanel.hidden = !addPanel.hidden;
+      toggleAdd.setAttribute('aria-expanded', String(!addPanel.hidden));
+      if (!addPanel.hidden) {
+        const openedAt = new Date();
+        since.value = new Date(openedAt.getTime() - openedAt.getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+        code.focus();
+      }
+    });
+    setView(h('div', { class: 'page-head' }, h('h1', { text: '持仓' }), toggleAdd,
+      h('span', { class: 'meta', text: `${held.length} 只` })), addPanel, list);
+  }
 
   function watchTabs(selected) {
     return h('div', { class: 'seg', role: 'navigation', 'aria-label': '自选分组' },

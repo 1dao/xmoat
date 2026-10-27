@@ -99,6 +99,20 @@ local function merge_position(current, patch)
     end
     if pos.shares ~= nil and pos.shares < 0 then return false, 'position.shares 不能为负' end
     if pos.cost ~= nil and pos.cost <= 0 then return false, 'position.cost 必须大于 0' end
+    if patch.since ~= nil then
+        local y, m, d, hh, mm, ss
+        if type(patch.since) == 'string' then
+            y, m, d, hh, mm, ss = patch.since:match('^(%d%d%d%d)%-(%d%d)%-(%d%d)T(%d%d):(%d%d):(%d%d)Z$')
+        end
+        if not y then return false, 'position.since 必须是 UTC 时间 YYYY-MM-DDTHH:MM:SSZ' end
+        y, m, d, hh, mm, ss = tonumber(y), tonumber(m), tonumber(d), tonumber(hh), tonumber(mm), tonumber(ss)
+        local leap = y % 4 == 0 and (y % 100 ~= 0 or y % 400 == 0)
+        local days = { 31, leap and 29 or 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 }
+        if y < 1 or m < 1 or m > 12 or d < 1 or d > days[m] or hh > 23 or mm > 59 or ss > 59 then
+            return false, 'position.since 不是有效时间'
+        end
+        pos.since = patch.since
+    end
     pos.since = pos.since or util_now_iso()
     return pos
 end

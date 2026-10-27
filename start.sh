@@ -3,4 +3,4 @@
 # loaded first and wins); override any key on the command line, e.g.
 #   ./start.sh LISTEN_PORT=9000
 cd "$(dirname "$0")" || exit 1
-exec bin/xnet main.lua SERVER_NAME=xmoat "$@"
+exec bin/xnet main.lua DAEMON=1 SERVER_NAME=xmoat "$@"

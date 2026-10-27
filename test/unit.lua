@@ -626,7 +626,20 @@ local function test_position_events()
     local set = api_call('watchlist.update', { code = '600519', position = { cost = 1200, shares = 100 } })
     eq('a position is stored', set.ok and set.data.position.cost, 1200)
     check('with the day it was set', set.ok and set.data.position.since ~= nil)
+    local since = '2026-02-28T09:30:00Z'
+    local dated = api_call('watchlist.update', { code = '600519', position = { since = since } })
+    eq('custom position start time is stored', dated.ok and dated.data.position.since, since)
+    for _, invalid in ipairs({ '2026-02-30T09:30:00Z', '2026-13-01T00:00:00Z', '2026-01-01T24:00:00Z', 'yesterday', 123 }) do
+        eq('invalid position time is refused: ' .. tostring(invalid), api_call('watchlist.update',
+            { code = '600519', position = { since = invalid } }).error.code, 'bad_request')
+    end
+    local listed = api_call('watchlist.list', {})
+    local found
+    for _, item in ipairs(listed.data or {}) do if item.code == '600519' then found = item end end
+    eq('list includes position cost', found and found.position and found.position.cost, 1200)
+    eq('list includes position time', found and found.position and found.position.since, since)
     local marked = api_call('watchlist.update', { code = '600519', position = {} })
+    eq('editing cost does not reset start time', marked.ok and marked.data.position.since, since)
     check('an empty object still means "I hold this"', marked.ok and marked.data.position ~= nil)
     eq('and the earlier numbers survive it', marked.ok and marked.data.position.cost, 1200)
     local cleared = api_call('watchlist.update', { code = '600519', position = util_null })

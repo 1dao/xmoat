@@ -53,8 +53,8 @@
 | `system.info` | `GET /api/v1/system/info` | — | 版本、数据源、DCF 假设、检查阈值、交易日历状态 |
 | `system.commands` | `GET /api/v1/system/commands` | — | 全部命令及参数 |
 | `watchlist.list` | `GET /api/v1/watchlist` | — | `WatchItem[]` |
-| `watchlist.add` | `POST /api/v1/watchlist` | `code`，`note?`，`band?` | `WatchEntry`（不会自动抓取） |
-| `watchlist.update` | `PATCH /api/v1/watchlist/:code` | `note?`（nullable），`band?`（nullable） | `WatchEntry` |
+| `watchlist.add` | `POST /api/v1/watchlist` | `code`，`note?`，`band?`，`position?` | `WatchEntry`（不会自动抓取） |
+| `watchlist.update` | `PATCH /api/v1/watchlist/:code` | `note?`（nullable），`band?`（nullable），`position?`（nullable） | `WatchEntry` |
 | `watchlist.remove` | `DELETE /api/v1/watchlist/:code` | — | `{code, removed}`（已抓取的数据保留） |
 | `watchlist.refresh` | `POST /api/v1/watchlist/refresh` | — | `[{code, ok, error?}]` |
 | `stock.get` | `GET /api/v1/stocks/:code` | — | `Analysis`（读已保存的数据，不联网） |
@@ -126,7 +126,7 @@ type Band = { metric: 'pe_ttm' | 'pb' | 'ps_ttm' | 'pcf_ttm', low?: number, high
 
 type Position = {                           // 持仓；设置后才推送点位与技术面提醒
   shares?: number, cost?: number,           // 都可省：空对象就表示「我持有，细节不填」
-  since: string,
+  since: string,                            // UTC YYYY-MM-DDTHH:MM:SSZ；写入可省，默认当前时间；更新不传则保留
 }
 
 type WatchEntry = { code: string, added_at: string, note?: string, band?: Band, position?: Position }
@@ -144,10 +144,15 @@ type WatchItem = WatchEntry & {
     pe_ttm?: { value?: number, percentile_all?: number, percentile_y5?: number },
     pb?:     { value?: number, percentile_all?: number, percentile_y5?: number },
     band?: BandResult,
+    position?: Position & { profit_pct?: number, market_value?: number, profit?: number },
     warnings: number,         // 检查清单里 warn 的个数
   }
 }
 ```
+
+持仓沿用自选条目的 `position`：添加或更新时可传 `{cost, shares?, since?}`，`cost` 必须大于 0。
+传 `position: null` 只删除持仓，不移出自选。Web 的“持仓”页默认填本地当前时间，保存时转换为 UTC；
+默认价格取 `quote.get` 最近可用日线收盘价（非实时成交价），可手动覆盖；无法获取行情时须手动填写。
 
 ### Analysis
 

@@ -293,7 +293,8 @@ function g_exports.stock_summary(code)
     local a = stock_analysis(code)
     if not a then return nil end
     local s = { name = a.name, industry = a.industry, template = a.template,
-                fetched_at = a.fetched_at, latest_report = a.latest_report }
+                fetched_at = a.fetched_at, latest_report = a.latest_report,
+                position = a.watch and a.watch.position }
     local v = a.valuation
     if v then
         s.date, s.close, s.market_cap = v.date, v.close, v.market_cap
