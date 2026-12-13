@@ -68,3 +68,15 @@
 # LLM_BASE_URL1=https://integrate.api.nvidia.com/v1
 # LLM_MODEL1=nvidia/nemotron-3-ultra-550b-a55b
 # LLM_FALLBACKS1=0
+
+
+# 新闻风险线索（可选，Tavily；独立于模型密钥，可能产生搜索费用）
+# 开启后，生成解读和提问会检索近期新闻，未配置或失败不影响原有分析。
+# 公司名称、代码和风险关键词会发送给 Tavily；不会下载来源网页全文。
+# NEWS_ENABLED=1
+# NEWS_API_KEY=tvly-...
+# NEWS_TIME_RANGE=month
+# NEWS_MAX_RESULTS=5
+# NEWS_TIMEOUT_MS=8000
+# NEWS_CACHE_SECONDS=1800
+# NEWS_PROXY=http://127.0.0.1:7890

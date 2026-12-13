@@ -98,7 +98,7 @@
 | `llm.status` | `GET /api/v1/llm` | — | `{enabled, provider?, model?, hint?}`，不含密钥 |
 | `insight.get` | `GET /api/v1/stocks/:code/insight` | — | `Insight`（已保存的，不联网）；没有则 `not_found` |
 | `insight.generate` | `POST /api/v1/stocks/:code/insight` | — | `Insight`（调用大模型，会产生费用） |
-| `insight.ask` | `POST /api/v1/stocks/:code/ask` | `question`（≤500 字），`history?` | `{answer, unverified, provider, model, usage}` |
+| `insight.ask` | `POST /api/v1/stocks/:code/ask` | `question`（≤500 字），`history?` | `{answer, unverified, provider, model, usage, news}` |
 
 **行情是怎么缓存的。** 日线（前复权）抓一次就留在本地，之后只补最后一天之后的部分：
 `quote.get` 先看缓存，够新（`QUOTE_TTL_MIN`，默认 3 小时）就直接返回，不够新才联网补齐，
@@ -786,9 +786,38 @@ type Insight = {
     changes: string[], risks: string[], questions: string[],
   },
   raw?: string, parse_error?: string,
+  news?: NewsEvidence,  // 旧解读无此字段；新解读保留当次检索快照
   unverified: string[],
 }
 ```
+
+### NewsEvidence
+
+开启 `NEWS_ENABLED=1` 并配置 `NEWS_API_KEY` 后，生成解读和问答会调用 Tavily；默认关闭。
+搜索失败不改变解读/问答的成功状态，客户端通过 `news.status` 和 `warning` 展示降级信息。
+解读和问答中的 `[N数字]` 必须存在于当次快照中，编号无效时按模型调用失败处理，可触发备用模型。编号有效不代表摘要能证明结论。
+`insight.get` 返回保存时的新闻快照，不联网，也不重算缓存状态。
+
+```ts
+type NewsEvidence = {
+  status: 'disabled' | 'ok' | 'empty' | 'error',
+  provider?: 'tavily', query?: string,
+  time_range?: 'day' | 'week' | 'month' | 'year',
+  fetched_at?: string, // UTC 检索时间；命中缓存时保留原时间
+  cached?: boolean, warning?: string,
+  items: {
+    id: string,       // N1、N2；只在本次快照内有效
+    title: string, url: string, source: string, kind: string,
+    published_at: string, // 搜索服务提供的估计值，未知时为空，不保证 ISO 格式
+    fetched_at: string,
+    snippet: string,
+  }[],
+}
+```
+
+所有新闻均为**未核实外部线索**，域名分类不能证明文章真实性。应以纯文本展示标题和摘要，
+仅允许 HTTP(S) 来源链接，外链添加 `rel="noopener noreferrer"`。新闻数字不参与财务事实白名单，
+`unverified` 提示仍须展示。`empty` 不代表不存在风险；`error` 不返回供应商错误原文或密钥。
 
 ### ValuationSeries
 

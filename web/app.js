@@ -1017,6 +1017,25 @@
     return card;
   }
 
+  function newsEvidence(news) {
+    if (!news || news.status === 'disabled') return null;
+    const items = Array.isArray(news.items) ? news.items : [];
+    const box = h('details', { class: 'mt' }, h('summary', { text: `新闻线索（待核实）· ${items.length} 条` }));
+    box.append(h('p', { class: 'muted small', text: '第三方搜索摘要不是已核实事实，可能有误或与公司无关。发布日期由搜索服务估计；请打开原文核对。' }));
+    if (news.warning) box.append(h('p', { class: 'warn-note', text: news.warning }));
+    for (const item of items) {
+      let url;
+      try { url = new URL(item.url); } catch (_) { continue; }
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) continue;
+      box.append(h('div', { class: 'mt' },
+        h('a', { href: url.href, target: '_blank', rel: 'noopener noreferrer', text: `[${item.id}] ${item.title}` }),
+        h('p', { class: 'muted small', text: `${item.source} · ${item.kind} · 发布：${item.published_at || '未知'}` }),
+        h('p', { text: item.snippet || '' })));
+    }
+    box.append(h('p', { class: 'muted small', text: `Tavily · 检索于 ${fmtTime(news.fetched_at)}${news.cached ? ' · 使用缓存' : ''}` }));
+    return box;
+  }
+
   function renderInsight(ins) {
     const r = ins.result;
     const box = h('div');
@@ -1033,6 +1052,7 @@
         list('值得核实的问题', r.questions));
     }
     box.append(unverifiedNote(ins.unverified) || h('span'));
+    if (ins.news && ins.news.status !== 'disabled') box.append(newsEvidence(ins.news));
     box.append(h('p', { class: 'muted small', text: `${ins.provider || ''} ${ins.model || ''} · ${fmtTime(ins.created_at)} · 依据 ${ins.report_period || '—'} 报告、${ins.valuation_date || '—'} 估值` }));
     return box;
   }
@@ -1053,11 +1073,11 @@
         log.append(h('div', { class: 'qa' },
           h('div', { class: 'q', text: '问：' + question }),
           h('div', { class: 'a', text: res.answer }),
-          unverifiedNote(res.unverified)));
+          unverifiedNote(res.unverified), newsEvidence(res.news)));
         input.value = '';
       });
     });
-    return h('div', { class: 'mt' }, h('div', { class: 'label-sm', text: '提问（回答只依据上面的事实，会产生模型费用）' }), log, form);
+    return h('div', { class: 'mt' }, h('div', { class: 'label-sm', text: '提问（依据财务事实及已启用的新闻线索，会产生服务费用）' }), log, form);
   }
 
   // ── screening the whole market ─────────────────────────────────────────────

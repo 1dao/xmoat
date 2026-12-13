@@ -84,7 +84,7 @@ function g_exports.net_request(method, url, opts)
         local t0 = util_now_ms()
         local resp, err = fetch_once(url, call)
         cfg_log_info('%s %s -> %s in %dms', method, log_target(method, url),
-            resp and (resp.status .. ', ' .. #(resp.body or '') .. ' bytes') or tostring(err),
+            resp and (resp.status .. ', ' .. #(resp.body or '') .. ' bytes') or (opts.sensitive and 'request failed' or tostring(err)),
             util_now_ms() - t0)
         if resp then return resp end
         last_err = err

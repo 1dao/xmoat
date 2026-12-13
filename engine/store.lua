@@ -20,6 +20,7 @@
 --   <DATA_DIR>/quotes/<code>.json    daily prices; idx-<code>.json for an index
 --   <DATA_DIR>/insights/<code>.json  language-model readings, kept apart from
 --                                    source data on purpose
+--   <DATA_DIR>/news/<code>.json      optional search evidence cache
 --   <DATA_DIR>/commodities/<id>.json a watched commodity's own price series
 --
 -- A MySQL backend, if a multi-user server ever needs one, goes behind these
@@ -30,7 +31,7 @@ local root = nil
 -- MAIN STATE or anywhere: no yield. `dir` overrides DATA_DIR.
 function g_exports.store_init(dir)
     root = dir or cfg_get('DATA_DIR', 'data')
-    for _, sub in ipairs({ 'stocks', 'quotes', 'insights', 'commodities' }) do
+    for _, sub in ipairs({ 'stocks', 'quotes', 'insights', 'commodities', 'news' }) do
         local ok, err = util_dir_make(util_path_join(root, sub))
         if not ok then return nil, string.format('cannot create %s: %s', root, tostring(err)) end
     end
@@ -66,6 +67,8 @@ local function path_of(name)
     if code then return util_path_join(root, 'quotes', 'idx-' .. code .. '.json') end
     code = name:match('^insight:(%d%d%d%d%d%d)$')
     if code then return util_path_join(root, 'insights', code .. '.json') end
+    code = name:match('^news:(%d%d%d%d%d%d)$')
+    if code then return util_path_join(root, 'news', code .. '.json') end
     -- A commodity id ('em.113.aum', 'dxs.dram.475') becomes a file name, so it
     -- is checked here too: letters, digits, _ and single dots, nothing else.
     code = name:match('^cseries:([%w_%.]+)$')

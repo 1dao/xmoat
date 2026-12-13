@@ -43,6 +43,7 @@ return {
     'engine/subnew.lua',     -- subnew_*    次新股: recently listed and beaten down
     'engine/signals.lua',    -- signals_*   the built-in rule's finds, kept and pushed
     'engine/commodity.lua',  -- commodity_* gold, futures, memory chips: watched for a turn
+    'engine/news.lua',       -- news_*      optional, untrusted search evidence
     'engine/insight.lua',    -- insight_*   facts in, a checked reading out
     'engine/schedule.lua',   -- schedule_*  the daily check (started by a host)
     'engine/api.lua',        -- api_*       the command registry
