@@ -158,19 +158,25 @@ local function update_returns(s, bars)
     local last = bars[#bars]
     if s.last_date and last.date < s.last_date then return end
     s.last_date, s.last_close = last.date, util_num(last.close)
+    -- Historical snapshot prices can be on a different adjustment basis.
+    -- Missing anchors must not produce a gain against a newer close.
+    s.since_signal_pct, s.since_added_pct = nil, nil
+    local added
     for i, bar in ipairs(bars) do
-        if bar.date == s.added_date then
-            local base = util_num(bar.close)
-            if not base or base <= 0 then return end
-            s.returns = util_copy(s.returns)
-            for _, horizon in ipairs({ 1, 3, 5, 20 }) do
-                local target = bars[i + horizon]
-                if target then s.returns[tostring(horizon)] = pct(target.close, base) end
-            end
-            s.returns.latest = pct(last.close, base)
-            return
-        end
+        if bar.date == s.signal_date then s.since_signal_pct = pct(last.close, bar.close) end
+        if bar.date == s.added_date then added = i end
+        if added and (not s.signal_date or s.since_signal_pct) then break end
     end
+    s.returns = util_copy(s.returns)
+    s.returns.latest = nil
+    if not added then return end
+    local base = bars[added].close
+    for _, horizon in ipairs({ 1, 3, 5, 20 }) do
+        local target = bars[added + horizon]
+        if target then s.returns[tostring(horizon)] = pct(target.close, base) end
+    end
+    s.returns.latest = pct(last.close, base)
+    s.since_added_pct = s.returns.latest
 end
 
 -- The manual watchlist uses the same close-to-close horizons. On weekends
@@ -179,6 +185,8 @@ function g_exports.signals_watch_returns(code, added_at)
     local cached = quote_load(code)
     if not cached or not cached.rows or not added_at then return nil end
     local date = tostring(added_at):sub(1, 10)
+    local hour = tostring(added_at):match('T(%d%d):%d%d:%d%dZ$')
+    if hour and tonumber(hour) >= 16 then date = util_date_add_days(date, 1) end
     local base
     for _, bar in ipairs(cached.rows) do
         if bar.date <= date then base = bar else break end
@@ -265,29 +273,43 @@ function g_exports.signals_list(opts)
     local days = opts.days or 30
     local limit = opts.limit or 500
     local cut = util_date_add_days(util_today(), -days)
-    local within = {}
+    local within, first = {}, {}
     for _, s in ipairs(doc.items) do
         if (not opts.rule or s.rule == opts.rule) and tostring(s.signal_date) >= cut then
-            within[#within + 1] = s
+            if opts.first_only then
+                local key = s.rule .. '|' .. s.code
+                if not first[key] or s.seq < first[key].seq then first[key] = s end
+            else
+                within[#within + 1] = s
+            end
         end
     end
+    for _, s in pairs(first) do within[#within + 1] = s end
     table.sort(within, function(a, b)
+        if opts.first_only then return a.seq > b.seq end
         if a.signal_date ~= b.signal_date then return tostring(a.signal_date) > tostring(b.signal_date) end
         return (a.seq or 0) < (b.seq or 0)
     end)
     local out, total = {}, #within
-    local prices = {}
+    -- Group output references, not full quote histories. Keep the sorted order
+    -- in out while only retaining one decoded series at a time.
+    local groups = {}
     for i = 1, math.min(limit, total) do
-        local s = within[i]
-        local row = util_copy(s)
-        -- Read local prices only (once per stock), including records kept before
-        -- horizon returns existed. No network work on opening the watchlist.
-        if prices[s.code] == nil then prices[s.code] = quote_load(s.code) or false end
-        local cached = prices[s.code]
-        if cached then update_returns(row, cached.rows) end
-        row.since_signal_pct = pct(row.last_close, s.signal_close)
-        row.since_added_pct = pct(row.last_close, s.added_close)
-        out[#out + 1] = row
+        local row = util_copy(within[i])
+        out[i] = row
+        groups[row.code] = groups[row.code] or {}
+        table.insert(groups[row.code], row)
+    end
+    local slice = util_now_ms()
+    for code, rows in pairs(groups) do
+        local cached = quote_load(code)
+        if cached then
+            for _, row in ipairs(rows) do update_returns(row, cached.rows) end
+        end
+        if util_now_ms() - slice >= 30 then
+            sched_sleep(1)
+            slice = util_now_ms()
+        end
     end
     local R = opts.rule and BY_ID[opts.rule]
     -- Not `opts.rule and doc.last_run[opts.rule] or doc.last_run`: a rule that

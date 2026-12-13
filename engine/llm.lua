@@ -71,6 +71,7 @@ function g_exports.llm_config()
     if override ~= nil then return override or nil end
     local conf = read_config('')
     if not conf then return nil end
+    conf.total_timeout_ms = cfg_int('LLM_TOTAL_TIMEOUT_MS', 360000)
     conf.backups = {}
     local i = 1
     while true do
@@ -178,20 +179,37 @@ end
 
 -- COROUTINE-ONLY. Try the primary, then each configured backup once.
 -- A factory rebuilds protocol-specific prompts when switching providers.
+-- request.validate(text) can reject an otherwise successful response and
+-- return a parsed value for the caller. It never goes on the wire.
 function g_exports.llm_chat(req)
     local primary = llm_config()
     if not primary then return nil, 'unavailable', llm_status().hint end
     local configs = { primary }
     for _, conf in ipairs(primary.backups or {}) do configs[#configs + 1] = conf end
     local failures = {}
+    local budget = primary.total_timeout_ms or 360000
+    local deadline = budget > 0 and util_now_ms() + budget
     for i, conf in ipairs(configs) do
         local request = type(req) == 'function' and req(conf.provider) or req
         local call = llm_build(conf, request)
+        local timeout = conf.timeout_ms or 180000
+        if deadline then
+            timeout = math.min(timeout, deadline - util_now_ms())
+            if timeout <= 0 then
+                failures[#failures + 1] = '已达到大模型总超时限制'
+                break
+            end
+        end
         local resp, doc_or_err = net_post_json(call.url, call.body,
-            { headers = call.headers, timeout_ms = conf.timeout_ms, proxy = conf.proxy })
+            { headers = call.headers, timeout_ms = timeout, proxy = conf.proxy })
         local out, err
         if resp then out, err = llm_parse(conf, resp, doc_or_err)
         else err = '请求失败：' .. tostring(doc_or_err) end
+        if out and not out.text:find('%S') then out, err = nil, '模型没有返回文本' end
+        if out and request.validate then
+            out.parsed, err = request.validate(out.text)
+            if not out.parsed then out = nil end
+        end
         if out then
             out.provider = conf.provider
             out.model = out.model or conf.model

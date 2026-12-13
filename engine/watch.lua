@@ -148,6 +148,16 @@ function g_exports.watch_update(code, patch)
     local i = index_of(code)
     if not i then return nil, 'not_found', code .. ' 不在自选中' end
     local entry = doc.items[i]
+    -- Compare and write without yielding, including after a browser confirmation.
+    local expected, current = patch.expected_position, entry.position
+    if expected ~= nil then
+        local matches = expected == util_null and not current
+        if expected ~= util_null and current then
+            matches = expected.since == current.since and expected.cost == current.cost
+                      and expected.shares == current.shares
+        end
+        if not matches then return nil, 'conflict', '持仓已变化，请刷新后重试' end
+    end
     local updated = util_copy(entry)
     if patch.note ~= nil then
         if patch.note == util_null then updated.note = nil

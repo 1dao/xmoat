@@ -251,8 +251,11 @@
         try { await api('POST', '/api/v1/watchlist', { code: value, position }); }
         catch (err) {
           if (err.code !== 'conflict') throw err;
-          if (items.some(item => item.code === value && item.position) && !window.confirm('该股票已有持仓，是否覆盖持仓价和开始时间？')) return;
-          await api('PATCH', `/api/v1/watchlist/${enc(value)}`, { position });
+          const fresh = await api('GET', '/api/v1/watchlist');
+          if (stale(token)) return;
+          const current = fresh.find(item => item.code === value)?.position ?? null;
+          if (current && !window.confirm('该股票已有持仓，是否覆盖持仓价和开始时间？')) return;
+          await api('PATCH', `/api/v1/watchlist/${enc(value)}`, { position, expected_position: current });
         }
         showStatus('持仓已保存，正在刷新行情与分析…');
         try { await api('POST', `/api/v1/stocks/${enc(value)}/refresh`); showStatus('持仓已保存'); }
@@ -266,7 +269,7 @@
       remove.addEventListener('click', () => {
         if (!window.confirm(`删除 ${s.name || item.code} 的持仓？自选和历史数据将保留。`)) return;
         busy(remove, '…', async () => {
-          await api('PATCH', `/api/v1/watchlist/${enc(item.code)}`, { position: null });
+          await api('PATCH', `/api/v1/watchlist/${enc(item.code)}`, { position: null, expected_position: pos });
           showStatus('已删除持仓，自选和历史数据已保留');
           if (!stale(token)) route();
         });
@@ -590,13 +593,13 @@
       e.preventDefault();
       const num = input => (input.value === '' ? null : Number(input.value));
       busy(save, '…', async () => {
-        await api('PATCH', `/api/v1/watchlist/${enc(a.code)}`, { position: { cost: num(cost), shares: num(shares) } });
+        await api('PATCH', `/api/v1/watchlist/${enc(a.code)}`, { position: { cost: num(cost), shares: num(shares) }, expected_position: pos });
         showStatus('持仓已保存，点位与技术面提醒已开启');
         route();
       });
     });
     clear.addEventListener('click', () => busy(clear, '…', async () => {
-      await api('PATCH', `/api/v1/watchlist/${enc(a.code)}`, { position: null });
+      await api('PATCH', `/api/v1/watchlist/${enc(a.code)}`, { position: null, expected_position: pos });
       showStatus('已清仓，不再推送点位提醒');
       route();
     }));
@@ -1650,7 +1653,7 @@
     async function load() {
       let res;
       try { res = await api('GET', '/api/v1/signals?rule=' + rule + '&days=' +
-        (collection ? '3650&limit=5000' : days)); }
+        (collection ? '3650&limit=5000&first_only=true' : days)); }
       catch (e) {
         if (stale(token)) return;
         box.textContent = '';
@@ -1658,16 +1661,6 @@
         return;
       }
       if (stale(token)) return;
-      if (collection) {
-        // One stock per module. A later signal must not reset its entry date.
-        const first = new Map();
-        for (const s of res.items) {
-          const old = first.get(s.code);
-          if (!old || s.seq < old.seq) first.set(s.code, s);
-        }
-        res.items = [...first.values()].sort((a, b) => b.seq - a.seq);
-        res.total = res.count = res.items.length;
-      }
       render(res);
     }
 

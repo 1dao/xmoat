@@ -626,8 +626,13 @@ local function test_position_events()
     local set = api_call('watchlist.update', { code = '600519', position = { cost = 1200, shares = 100 } })
     eq('a position is stored', set.ok and set.data.position.cost, 1200)
     check('with the day it was set', set.ok and set.data.position.since ~= nil)
+    eq('stale creation cannot overwrite a new position', api_call('watchlist.update',
+        { code = '600519', expected_position = util_null, position = { cost = 1 } }).error.code, 'conflict')
+    eq('stale deletion refuses a changed position', api_call('watchlist.update',
+        { code = '600519', expected_position = { cost = 1 }, position = util_null }).error.code, 'conflict')
     local since = '2026-02-28T09:30:00Z'
-    local dated = api_call('watchlist.update', { code = '600519', position = { since = since } })
+    local dated = api_call('watchlist.update', { code = '600519', expected_position = set.data.position,
+                                                  position = { since = since } })
     eq('custom position start time is stored', dated.ok and dated.data.position.since, since)
     for _, invalid in ipairs({ '2026-02-30T09:30:00Z', '2026-13-01T00:00:00Z', '2026-01-01T24:00:00Z', 'yesterday', 123 }) do
         eq('invalid position time is refused: ' .. tostring(invalid), api_call('watchlist.update',
@@ -2253,8 +2258,10 @@ local function test_market()
     local after = api_call('signals.list', {}).data.items
     local old
     for _, s in ipairs(after) do if s.code == '600001' then old = s end end
-    near('the earlier find follows the price', old and old.since_signal_pct, (110 / 104 - 1) * 100, 1e-6)
-    near('from when it was added too', old and old.since_added_pct, (110 / 106 - 1) * 100, 1e-6)
+    -- seed ends on today again, so the original signal day now carries 105
+    -- and the original addition day carries 110. Never reuse the saved 104/106.
+    near('the earlier find follows its adjusted date', old and old.since_signal_pct, (110 / 105 - 1) * 100, 1e-6)
+    near('adjusted addition day equals the latest day', old and old.since_added_pct, 0, 1e-6)
     pushes = {}
     alerts_flush()
     eq('with nothing new, nothing more is pushed', #pushes, 0)
@@ -2289,6 +2296,12 @@ local function test_market()
     signals_record('breakout', { configured = true, checked = 1, days = 10, hits = { {
         code = '600002', name = '丙公司', date = util_date_add_days(today, -9), close = 10,
         last_close = 11, last_date = today } } }, 'test')
+    local grouped = api_call('signals.list', { rule = 'breakout', first_only = true, limit = 1 }).data
+    eq('group before limiting the collection', grouped.total, 3)
+    eq('newest addition first even for a backdated signal', grouped.items[1].code, '600002')
+    for _, row in ipairs(signals_list({ first_only = true }).items) do
+        if row.code == '600001' then eq('repeat hits retain the initial sequence', row.seq, s1.seq) end
+    end
     local ordered = signals_list({}).items
     eq('added last, an older breakout still lists after the newer ones',
         ordered[#ordered] and ordered[#ordered].code, '600002')
@@ -2315,12 +2328,18 @@ local function test_market()
     near('weekly gain uses five trading bars', horizons.returns['5'], (27 / 22 - 1) * 100, 1e-6)
     near('monthly gain uses twenty trading bars', horizons.returns['20'], (42 / 22 - 1) * 100, 1e-6)
     near('latest return uses the same adjusted baseline', horizons.returns.latest, (42 / 22 - 1) * 100, 1e-6)
+    near('adjusted gain ignores saved addition price', horizons.since_added_pct, horizons.returns.latest, 1e-6)
+    eq('no mixed-basis signal gain without an anchor', horizons.since_signal_pct, nil)
     signals_save()
     signals_load()
     near('horizon returns survive reload', horizon_row().returns['20'], horizons.returns['20'], 1e-6)
     update_prices('600002', { future_bars[1] })
     eq('older prices cannot roll the record back', horizon_row().last_date, future_bars[#future_bars].date)
     store_save('quote:600002', { rows = future_bars })
+    local before = util_date_add_days(today, -1)
+    eq('before Beijing midnight', signals_watch_returns('600002', before .. 'T15:59:59Z'), nil)
+    local _, _, midnight = signals_watch_returns('600002', before .. 'T16:00:00Z')
+    eq('Beijing midnight uses the next trading date', midnight, today)
     local manual_returns = signals_watch_returns('600002', today .. 'T12:00:00')
     near('manual watchlist shares the same horizon calculation', manual_returns['3'], horizons.returns['3'], 1e-6)
     eq('a watch added before available prices has no invented baseline',
@@ -2636,6 +2655,9 @@ local function test_insight()
     __net_set_transport(function(url, opts)
         attempts = attempts + 1
         if url:find('primary.test', 1, true) then
+            if primary_status == 200 then
+                return { status = 200, body = util_json_encode({ content = { { type = 'text', text = '{}' } } }) }
+            end
             if primary_status == 0 then return nil, 'timeout primary-secret' end
             return { status = primary_status, body = util_json_encode({ error = { message = 'quota primary-secret' } }) }
         end
@@ -2649,7 +2671,7 @@ local function test_insight()
         return { status = 200, body = util_json_encode({ model = 'backup',
             choices = { { message = { content = INSIGHT_JSON }, finish_reason = 'stop' } } }) }
     end)
-    for _, status in ipairs({ 402, 401, 429, 500, 0 }) do
+    for _, status in ipairs({ 402, 401, 429, 500, 0, 200 }) do
         attempts, primary_status = 0, status
         local fallback = api_call('insight.generate', { code = '600519' })
         check('fallback succeeds after status ' .. status, fallback.ok)
@@ -2657,6 +2679,29 @@ local function test_insight()
         eq('actual model is recorded', fallback.ok and fallback.data.model, 'backup')
         eq('actual provider is recorded', fallback.ok and fallback.data.provider, 'openai')
     end
+    local saved = insight_get('600519')
+    attempts = 0
+    __net_set_transport(function(url, opts)
+        attempts = attempts + 1
+        return { status = 200, body = util_json_encode({
+            content = { { type = 'text', text = 'not JSON' } },
+            choices = { { message = { content = '{}' } } } }) }
+    end)
+    local malformed = api_call('insight.generate', { code = '600519' })
+    eq('all malformed answers fail', malformed.error.code, 'upstream')
+    eq('both malformed answers checked', attempts, 2)
+    eq('bad answers never replace valid analysis', insight_get('600519').result.summary, saved.result.summary)
+    primary.total_timeout_ms, attempts = 50, 0
+    __net_set_transport(function(url, opts)
+        attempts = attempts + 1
+        check('timeout capped by remaining budget', opts.timeout_ms <= 50)
+        sched_sleep(80)
+        return nil, 'timeout'
+    end)
+    local expired = api_call('insight.generate', { code = '600519' })
+    eq('no backup after budget exhaustion', attempts, 1)
+    eq('exhaustion returns upstream error', expired.error.code, 'upstream')
+    primary.total_timeout_ms = nil
     -- A healthy primary must not spend requests on any backup.
     attempts = 0
     __net_set_transport(function(url, opts)

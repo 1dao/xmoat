@@ -54,7 +54,7 @@
 | `system.commands` | `GET /api/v1/system/commands` | — | 全部命令及参数 |
 | `watchlist.list` | `GET /api/v1/watchlist` | — | `WatchItem[]` |
 | `watchlist.add` | `POST /api/v1/watchlist` | `code`，`note?`，`band?`，`position?` | `WatchEntry`（不会自动抓取） |
-| `watchlist.update` | `PATCH /api/v1/watchlist/:code` | `note?`（nullable），`band?`（nullable），`position?`（nullable） | `WatchEntry` |
+| `watchlist.update` | `PATCH /api/v1/watchlist/:code` | `note?`（nullable），`band?`（nullable），`position?`（nullable），`expected_position?`（nullable） | `WatchEntry` |
 | `watchlist.remove` | `DELETE /api/v1/watchlist/:code` | — | `{code, removed}`（已抓取的数据保留） |
 | `watchlist.refresh` | `POST /api/v1/watchlist/refresh` | — | `[{code, ok, error?}]` |
 | `stock.get` | `GET /api/v1/stocks/:code` | — | `Analysis`（读已保存的数据，不联网） |
@@ -74,7 +74,7 @@
 | `strategy.rules` | `GET /api/v1/strategy/rules` | — | `Rule[]`：内置规则及其参数，默认值来自配置 |
 | `subnew.scan` | `GET /api/v1/subnew/scan` | `list_window?`，`drop?`，`days?`，`record?`，`codes?` / `universe?` / `limit?` | `SubnewScan`：上市 `list_window` 个交易日内、相对首日开盘价跌了 `drop%` 以上的股票 |
 | `subnew.backtest` | `GET /api/v1/subnew/backtest` | `list_window?`（逗号分隔），`drop?`（逗号分隔），`horizon?`，`cooldown?`，`objective?`，`min_entries?`，`codes?` / `universe?` / `limit?` | `Sweep`：网格回测（上市天数 × 跌幅），和"买同一批次新股但不要求它跌"的基准比 |
-| `signals.list` | `GET /api/v1/signals` | `days?`（默认 30，按信号日），`limit?`（默认 500），`rule?`（breakout/subnew；不给就混在一起） | `SignalList`：内置规则的信号记录与之后的涨幅 |
+| `signals.list` | `GET /api/v1/signals` | `days?`（默认 30，按信号日），`limit?`（默认 500），`rule?`（breakout/subnew；不给就混在一起），`first_only?`（默认 false，启用后在日期窗口内按规则和股票取最早加入记录，按加入序号倒序，再应用 limit，total 为分组后总数） | `SignalList`：内置规则的信号记录与之后的涨幅 |
 | `signals.run` | `POST /api/v1/signals/run` | `rule?`（不给就每条规则都跑） | `{added, rules: {[rule]: RunSummary}, problems?}`：按默认参数把全市场跑一遍、记下新发现的并推送；收盘后的检查也做这件事 |
 | `review.daily` | `GET /api/v1/review` | `offline?`，`force?`，`top?`（默认 5） | `Review`：大盘、结构、自选三段 |
 | `review.sectors` | `GET /api/v1/review/sectors` | `kind?`（industry/concept），`offline?`，`force?` | 板块涨跌表；缓存 `REVIEW_SECTOR_TTL_MIN` 分钟 |
@@ -134,7 +134,7 @@ type WatchEntry = { code: string, added_at: string, note?: string, band?: Band, 
 type WatchItem = WatchEntry & {
   returns?: { '1'?: number, '3'?: number, '5'?: number, '20'?: number, latest?: number },
   returns_date?: string, added_date?: string, // 最新行情日、计算基准日
-  // 以加入日期当日或此前最近交易日收盘为基准，之后第1/3/5/20个交易日累计涨幅（%）。
+  // 以北京时间加入日期当日或此前最近交易日收盘为基准，之后第1/3/5/20个交易日累计涨幅（%）。
   // 读取本地前复权行情计算；未到期或缺少基准行情时字段缺省。
   summary?: {                 // 缺失表示还没抓取过
     name: string, industry?: string, template: Template,
@@ -151,6 +151,7 @@ type WatchItem = WatchEntry & {
 ```
 
 持仓沿用自选条目的 `position`：添加或更新时可传 `{cost, shares?, since?}`，`cost` 必须大于 0。
+PATCH 可附带 `expected_position`（上次读取的持仓或 null），服务端比较 cost、shares、since，若已变化则返回 conflict，不写入。省略时保留原有更新语义。
 传 `position: null` 只删除持仓，不移出自选。Web 的“持仓”页默认填本地当前时间，保存时转换为 UTC；
 默认价格取 `quote.get` 最近可用日线收盘价（非实时成交价），可手动覆盖；无法获取行情时须手动填写。
 
@@ -528,7 +529,7 @@ type SignalList = {
     signal_date: string, signal_close: number,   // 信号第一天
     added_at: string, added_close: number,       // 记下来的时间，以及当时的最新收盘
     last_date: string, last_close: number,       // 每次扫描顺手更新（哪条规则扫的都算）
-    since_signal_pct?: number, since_added_pct?: number,   // 读取时算，保留原始记录价格作分母
+    since_signal_pct?: number, since_added_pct?: number,   // 按同一前复权序列的信号日、加入日收盘计算，缺少对应基准时省略
     returns?: { '1'?: number, '3'?: number, '5'?: number, '20'?: number, latest?: number },
     // 加入日为第0日，之后第1/3/5/20个交易日的累计涨幅（百分数）；未到期缺省。
     // 全部使用同一前复权序列中加入日收盘价为基准，latest 为截至最新交易日涨幅。
@@ -769,7 +770,7 @@ type ScreenResult = {
 
 ### Insight
 
-大模型解读。`result` 是解析后的结构；模型没按格式回答时 `result` 缺失、`raw` 是原文。
+大模型解读。`result` 是解析后的结构；解读无法解析时继续尝试备用模型，全部失败返回 upstream 并保留上次解读。旧记录可能只有 `raw` 和 `parse_error`。
 `unverified` 是回答里出现、但没能在提供给模型的事实中找到的数字，客户端必须显示这个提示。
 
 ```ts

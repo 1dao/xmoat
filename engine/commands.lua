@@ -86,13 +86,15 @@ local function install_watchlist()
             note = { type = 'string', nullable = true },
             band = { type = 'object', nullable = true,
                      doc = '{metric: pe_ttm|pb|ps_ttm|pcf_ttm, low, high}，字段为 null 表示清除' },
+            expected_position = { type = 'object', nullable = true, doc = '仅当当前持仓匹配时写入，null 表示预期无持仓' },
             position = { type = 'object', nullable = true,
                          doc = '{shares, cost, since?}，since 为 UTC 时间；设置后才推送点位与技术面提醒，null 表示清仓' },
         },
         handler = function(p)
             local code, err = security_code(p.code)
             if not code then return nil, 'bad_request', err end
-            return watch_update(code, { note = p.note, band = p.band, position = p.position })
+            return watch_update(code, { note = p.note, band = p.band, position = p.position,
+                                        expected_position = p.expected_position })
         end,
     })
 
@@ -1009,6 +1011,7 @@ local function install_strategy()
         name = 'signals.list', method = 'GET', path = '/api/v1/signals',
         summary = '内置规则的信号记录：每只发现的时间、价格，以及之后涨了多少',
         params = {
+            first_only = { type = 'boolean', doc = '每条规则每股仅取窗口内首次加入的记录' },
             days = { type = 'integer', doc = '最近多少天的信号（按信号日），默认 30' },
             limit = { type = 'integer', doc = '最多返回多少条，默认 500' },
             rule = { type = 'string', enum = { 'breakout', 'subnew' },
@@ -1021,7 +1024,7 @@ local function install_strategy()
             if p.limit and (p.limit < 1 or p.limit > 5000) then
                 return nil, 'bad_request', 'limit 应在 1 到 5000 之间'
             end
-            return signals_list({ days = p.days, limit = p.limit, rule = p.rule })
+            return signals_list({ days = p.days, limit = p.limit, rule = p.rule, first_only = p.first_only })
         end,
     })
 

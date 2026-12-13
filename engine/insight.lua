@@ -236,6 +236,7 @@ function g_exports.insight_request(facts, provider)
     if provider ~= 'anthropic' then task = task .. '\n' .. SHAPE_HINT end
     return {
         system = SYSTEM,
+        validate = insight_parse,
         schema = insight_schema(),
         messages = { { role = 'user', content = '【事实】\n' .. facts .. '\n\n' .. task } },
     }
@@ -375,7 +376,7 @@ function g_exports.insight_generate(code)
             return insight_request(facts, provider)
         end)
         if not answer then return nil, cerr_code, cerr end
-        local parsed, perr = insight_parse(answer.text)
+        local parsed = answer.parsed
         local reviews = record.business and record.business.reviews or {}
         local insight = {
             code = code, name = record.name,
@@ -385,8 +386,6 @@ function g_exports.insight_generate(code)
             review_period = reviews[1] and reviews[1].period,
             valuation_date = a.valuation and a.valuation.date,
             result = parsed,
-            raw = not parsed and answer.text or nil,
-            parse_error = perr,
             unverified = insight_unverified(answer.text, facts),
         }
         local doc = load_doc(code) or { version = 1, code = code, history = {} }
