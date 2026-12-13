@@ -76,7 +76,7 @@ end
 function g_exports.market_annual_by_code()
     local out = {}
     for _, row in ipairs(doc and doc.rows or {}) do
-        out[row.code] = { np = util_num(row.np_parent), notice = row.notice_date, period = doc.report_period }
+        out[row.code] = { np = util_num(row.np_parent), roe = util_num(row.roe), notice = row.notice_date, period = doc.report_period }
     end
     return out
 end

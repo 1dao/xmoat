@@ -304,7 +304,23 @@ function g_exports.signals_list(opts)
         end
     end
     for _, s in pairs(first) do within[#within + 1] = s end
+    -- Historical imports may omit ROE. Never fill from a later annual report.
+    local annual
+    for i, s in ipairs(within) do
+        if s.rule == 'subnew' then
+            local row = util_copy(s)
+            if not util_num(row.roe) and row.report_period and row.notice_date then
+                annual = annual or market_annual_by_code()
+                local fin = annual[row.code]
+                if fin and fin.period == row.report_period and fin.notice == row.notice_date
+                    and fin.notice <= row.signal_date then row.roe = fin.roe end
+            end
+            row.roe_hint = subnew_roe_hint(row.roe)
+            within[i] = row
+        end
+    end
     table.sort(within, function(a, b)
+        if opts.rule == 'subnew' and opts.sort == 'roe' then return subnew_roe_first(a, b) end
         if opts.first_only then return a.seq > b.seq end
         if a.signal_date ~= b.signal_date then return tostring(a.signal_date) > tostring(b.signal_date) end
         return (a.seq or 0) < (b.seq or 0)

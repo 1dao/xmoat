@@ -1475,6 +1475,7 @@
 
   const SUBNEW_KEY = 'xmoat.subnew';
 
+  const roeLegend = '年报 ROE ≥20% ★★★，15% 至不足 20% ★★，0% 至不足 15% ★。负值排除，缺失排最后。';
   function subnewCard(token, number) {
     const saved = (() => {
       try { return JSON.parse(storage(s => s.getItem(SUBNEW_KEY)) || '{}'); } catch (e) { return {}; }
@@ -1526,7 +1527,7 @@
     return [
       h('section', { class: 'card' },
         h('div', { class: 'card-head' }, h('h2', { text: `内置规则${number}：次新股，跌破首日开盘价` })),
-        h('p', { text: '仅看已公告年报归母净利润为正的次新股。首次跌破为 T 日，T+1 收盘确认后记录，T+2 开盘模拟买入。' }),
+        h('p', { text: roeLegend + '仅看已公告年报归母净利润为正的次新股。首次跌破为 T 日，T+1 收盘确认后记录，T+2 开盘模拟买入。' }),
         form,
         h('p', { class: 'muted small mt', text:
           '还没有在全市场上定过“够可靠”的窗口和跌幅——用下面的回测网格自己查一遍，和' +
@@ -1601,7 +1602,7 @@
       h('td', { class: 'r num', 'data-label': '最低点跌幅', text: fmtGain(r.low_pct) }),
       h('td', { class: 'r num', 'data-label': '市值', text: fmtMoney(r.market_cap) }),
       h('td', { class: 'r num', 'data-label': 'PE(TTM)', text: fmtNum(r.pe_ttm, 1) }),
-      h('td', { class: 'r num', 'data-label': 'ROE', text: fmtPct(r.roe) }),
+      h('td', { class: 'r num', 'data-label': 'ROE', text: fmtPct(r.roe) + ' ' + (r.roe_hint || '') }),
       h('td', { class: 'r col-actions' }, watchButton(r)));
   }
 
@@ -1673,12 +1674,13 @@
   // own signal history, so 内置规则1's card never shows 内置规则2's finds.
   function signalsCard(token, rule, collection = false) {
     const box = h('section', { class: 'card' });
+    let byRoe = rule === 'subnew';
     let days = Number(storage(s => s.getItem(SIGNAL_DAYS_KEY))) || 30;
 
     async function load() {
       let res;
       try { res = await api('GET', '/api/v1/signals?rule=' + rule + '&days=' +
-        (collection ? '3650&limit=5000&first_only=true' : days)); }
+        (collection ? '3650&limit=5000&first_only=true' : days) + (byRoe ? '&sort=roe' : '')); }
       catch (e) {
         if (stale(token)) return;
         box.textContent = '';
@@ -1702,10 +1704,13 @@
       }
       box.append(h('div', { class: 'card-head' },
         h('h2', { text: collection ? (rule === 'subnew' ? '内置规则1（次新股）' : '内置规则2（横盘周线突破）') : '信号记录' }),
-        h('span', { class: 'muted', text: `${res.total} 只 · ${collection ? '按首次加入，新的在前' : '按信号日，新的在前'}` }),
-        h('span', { class: 'spacer' }), collection ? null : seg));
+        h('span', { class: 'muted', text: `${res.total} 只 · ${byRoe ? '年报 ROE 从高到低' : collection ? '按首次加入，新的在前' : '按信号日，新的在前'}` }),
+        h('span', { class: 'spacer' }),
+        rule === 'subnew' ? h('button', { type: 'button', class: 'btn btn-quiet',
+          text: byRoe ? '按时间排序' : '按 ROE 排序', onclick: () => { byRoe = !byRoe; load(); } }) : null,
+        collection ? null : seg));
       box.append(h('p', { class: 'muted small', text:
-        (rule === 'subnew' ? '新版以 T+2 开盘价为基准，买入当天计第 1 日。旧版沿用加入日收盘价。未到期显示 —。' :
+        (rule === 'subnew' ? roeLegend + '新版以 T+2 开盘价为基准，买入当天计第 1 日。旧版沿用加入日收盘价。未到期显示 —。' :
         '以加入时最新交易日的收盘价为基准，次日 / 三日 / 周 / 月为之后第 1 / 3 / 5 / 20 个交易日的累计涨幅，未到期显示 —。截至最新涨幅随每日筛选更新，行情日期见“最新”。') +
         (collection ? '每日默认规则筛选命中后自动归入本模块，不混入手动自选；同股再次命中不重置加入时间。仅保留信号记录保留期内的数据。' : '') }));
 
@@ -1760,7 +1765,7 @@
       ...[['1', '次日涨幅'], ['3', '三日涨幅'], ['5', '周涨幅'], ['20', '月涨幅']].map(([key, label]) =>
         h('td', { class: 'r num', 'data-label': label, text: fmtGain((s.returns || {})[key]) })),
       h('td', { class: 'r num', 'data-label': '截至最新涨幅', text: fmtGain((s.returns || {}).latest ?? (s.entry_delay ? null : s.since_added_pct)) }),
-      h('td', { class: 'r num', 'data-label': 'ROE', text: fmtPct(s.roe) }),
+      h('td', { class: 'r num', 'data-label': 'ROE', text: fmtPct(s.roe) + (s.roe_hint ? ' ' + s.roe_hint : '') }),
       h('td', { class: 'r col-actions' }, watchButton(s)));
   }
 

@@ -1034,6 +1034,7 @@ local function install_strategy()
         name = 'signals.list', method = 'GET', path = '/api/v1/signals',
         summary = '内置规则的信号记录：每只发现的时间、价格，以及之后涨了多少',
         params = {
+            sort = { type = 'string', enum = { 'roe' }, doc = '次新股按年报 ROE 降序，缺失排末尾' },
             first_only = { type = 'boolean', doc = '每条规则每股仅取窗口内首次加入的记录' },
             days = { type = 'integer', doc = '最近多少天的信号（按信号日），默认 30' },
             limit = { type = 'integer', doc = '最多返回多少条，默认 500' },
@@ -1047,7 +1048,7 @@ local function install_strategy()
             if p.limit and (p.limit < 1 or p.limit > 5000) then
                 return nil, 'bad_request', 'limit 应在 1 到 5000 之间'
             end
-            return signals_list({ days = p.days, limit = p.limit, rule = p.rule, first_only = p.first_only })
+            return signals_list({ days = p.days, limit = p.limit, rule = p.rule, sort = p.sort, first_only = p.first_only })
         end,
     })
 

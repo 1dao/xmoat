@@ -48,6 +48,21 @@ local AXIS_WINDOW = { 120, 180, 240, 300 }   -- ≈ 6mo, 9mo, 1yr, 15mo
 local AXIS_DROP = { 30, 40, 50, 60 }         -- %
 g_exports.subnew_axes = { list_window = AXIS_WINDOW, drop_pct = AXIS_DROP }
 
+function g_exports.subnew_roe_hint(roe)
+    local r = util_num(roe)
+    if not r then return '未披露' end
+    if r < 0 then return '负值' end
+    return r >= 20 and '★★★' or r >= 15 and '★★' or '★'
+end
+
+function g_exports.subnew_roe_first(a, b)
+    local ra, rb = util_num(a.roe) or -math.huge, util_num(b.roe) or -math.huge
+    if ra ~= rb then return ra > rb end
+    if a.signal_date ~= b.signal_date then return a.signal_date > b.signal_date end
+    if a.bars_ago ~= b.bars_ago then return a.bars_ago < b.bars_ago end
+    return a.code < b.code
+end
+
 local function confirmation(opts)
     local enabled = subnew_params().market_confirm
     local closes = {}
@@ -65,7 +80,8 @@ local function confirmation(opts)
 end
 
 local function profitable(fin, day)
-    return fin and fin.np and fin.np > 0 and type(fin.notice) == 'string'
+    return fin and fin.np and fin.np > 0 and (fin.roe == nil or fin.roe >= 0)
+        and type(fin.notice) == 'string'
         and fin.notice:match('^%d%d%d%d%-%d%d%-%d%d$') and fin.notice <= day
 end
 
@@ -191,7 +207,7 @@ function g_exports.subnew_scan(opts)
             if st and profitable(fin, st.last_date) then
                 st.np_parent, st.notice_date = fin.np, fin.notice
                 st.code, st.name, st.industry = item.code, item.name, item.industry
-                st.pe_ttm, st.pb, st.roe, st.market_cap = item.pe_ttm, item.pb, item.roe, item.market_cap
+                st.pe_ttm, st.pb, st.roe, st.market_cap = item.pe_ttm, item.pb, fin.roe, item.market_cap
                 hits[#hits + 1] = st
             end
             -- subnew_signals trusts px[1].open as the listing day; subnew_state
@@ -213,18 +229,16 @@ function g_exports.subnew_scan(opts)
                         first_open = newest.first_open, line = newest.line, drop_pct = newest.drop_pct,
                         bars_ago = #px - newest.index,
                         last_date = last.date, last_close = util_num(last.close),
-                        pe_ttm = item.pe_ttm, pb = item.pb, roe = item.roe, market_cap = item.market_cap,
+                        pe_ttm = item.pe_ttm, pb = item.pb, roe = fin.roe, market_cap = item.market_cap,
                     }
                 end
             end
         end
     end
-    -- Deepest fall first: the ones that gave back the most of the listing pop.
-    table.sort(hits, function(a, b) return (a.drop_pct or 0) < (b.drop_pct or 0) end)
-    table.sort(events, function(a, b)
-        if a.bars_ago ~= b.bars_ago then return a.bars_ago < b.bars_ago end
-        return (a.drop_pct or 0) < (b.drop_pct or 0)
-    end)
+    table.sort(hits, subnew_roe_first)
+    table.sort(events, subnew_roe_first)
+    for _, hit in ipairs(hits) do hit.roe_hint = subnew_roe_hint(hit.roe) end
+    for _, e in ipairs(events) do e.roe_hint = subnew_roe_hint(e.roe) end
     for _, hit in ipairs(hits) do
         if not hit.name then
             local rec = stock_load(hit.code)

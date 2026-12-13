@@ -1957,7 +1957,15 @@ local function test_subnew()
     near('entry uses the open', s1.entry_open, 25, 1e-9)
     near('first day ends on entry day', s1.returns['1'], 20, 1e-9)
     near('grid uses the same entry', row.avg, 20, 1e-9)
-    for _, fin in ipairs({ {}, { np = -1, notice = '2020-01-01' }, { np = 1, notice = down[71].date } }) do
+    eq('ROE 20 gets three stars', subnew_roe_hint(20), '★★★')
+    eq('ROE 15 gets two stars', subnew_roe_hint(15), '★★')
+    eq('zero ROE stays eligible', #subnew_signals(down, { require_profit = true,
+        annual = { np = 1, roe = 0, notice = down[70].date } }).entries, 1)
+    local ranked = { { code = 'a' }, { code = 'b', roe = 10 }, { code = 'c', roe = 20 } }
+    table.sort(ranked, subnew_roe_first)
+    eq('high ROE first', ranked[1].code, 'c')
+    eq('missing ROE last', ranked[3].code, 'a')
+    for _, fin in ipairs({ {}, { np = 1, roe = -1, notice = down[70].date }, { np = -1, notice = '2020-01-01' }, { np = 1, notice = down[71].date } }) do
         eq('missing, negative or future profits cannot qualify',
             #subnew_signals(down, { require_profit = true, annual = fin }).entries, 0)
     end
