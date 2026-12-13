@@ -1849,8 +1849,8 @@ local function test_subnew()
     local flat = subnew_bars(80, {})
     store_save('market', { version = 1, trade_date = '2026-09-18', rows = util_json_array({
         { code = '600001', name = '老树科技' },
-        { code = '300002', name = '新芽软件' },
-        { code = '300003', name = '新苗生物' },
+        { code = '300002', name = '新芽软件', np_parent = 100, notice_date = '2020-01-01' },
+        { code = '300003', name = '新苗生物', np_parent = 100, notice_date = '2020-01-01' },
     }) })
     market_load()
     local function seed_quote(code, rows, source)
@@ -1858,6 +1858,9 @@ local function test_subnew()
             source = source or 'tdx', fetched_at = util_now_iso(),
             first_date = rows[1].date, last_date = rows[#rows].date, rows = util_json_array(rows) })
     end
+    local index = subnew_bars(80, {})
+    seed_quote('idx:000300', index)
+    down[72].open = 25
     seed_quote('600001', long)
     seed_quote('300002', down)
     seed_quote('300003', flat)
@@ -1897,6 +1900,19 @@ local function test_subnew()
     eq('and one out of range', api_call('subnew.backtest',
         { universe = 'market', drop = '0,50' }).error.code, 'bad_request')
 
+    local function confirmed()
+        return subnew_scan({ universe = 'market', days = 15, offline = true }).events
+    end
+    index[71].close = 99
+    seed_quote('idx:000300', index)
+    eq('falling index rejects the crossing', #confirmed(), 0)
+    index[71].close = nil
+    seed_quote('idx:000300', index)
+    eq('missing index close cannot confirm', #confirmed(), 0)
+    index[71].close = 100
+    seed_quote('idx:000300', index)
+    eq('flat index confirms on the following day', confirmed()[1].confirm_date, down[71].date)
+
     section('subnew: 增量推送 (engine/signals.lua, shared with breakout)')
     -- 300002 crossed the line on day 70 of an 80-day series — 10 trading days
     -- ago, so it needs a wide enough `days` to still count as "just now".
@@ -1931,6 +1947,20 @@ local function test_subnew()
     eq('only subnew entries come back', list.ok and list.data.count, 1)
     eq('with the rule\'s own title', list.ok and list.data.title, '次新股，跌破首日开盘价')
     local s1 = list.ok and list.data.items[1]
+    local waiting = {}
+    for i = 1, 71 do waiting[i] = down[i] end
+    seed_quote('300002', waiting)
+    local first = confirmed()[1]
+    eq('confirmation precedes the entry open', first.last_date, first.confirm_date)
+    seed_quote('300002', down)
+    eq('entry is T+2', s1.entry_date, down[72].date)
+    near('entry uses the open', s1.entry_open, 25, 1e-9)
+    near('first day ends on entry day', s1.returns['1'], 20, 1e-9)
+    near('grid uses the same entry', row.avg, 20, 1e-9)
+    for _, fin in ipairs({ {}, { np = -1, notice = '2020-01-01' }, { np = 1, notice = down[71].date } }) do
+        eq('missing, negative or future profits cannot qualify',
+            #subnew_signals(down, { require_profit = true, annual = fin }).entries, 0)
+    end
     eq('the record is the one that fell', s1 and s1.code, '300002')
     near('with its drop at the signal', s1 and s1.drop_pct, -70, 1e-9)
     eq('breakout\'s own record is untouched by it',

@@ -516,6 +516,8 @@ local SIGNAL_LINE = {
     subnew = function(s)
         return string.format('跌幅 %s，上市 %s 天，ROE %s', report_pct(s.drop_pct, 1),
             tostring(s.age or '—'), report_pct(s.roe, 1))
+            .. (s.entry_delay and ('，年报盈利，' .. (s.market_confirm and '沪深300止跌，' or '') ..
+                (s.entry_date and ('模拟买入日 ' .. s.entry_date) or 'T+2 开盘模拟买入')) or '')
     end,
 }
 local SIGNAL_TITLE = { breakout = '突破横盘周线', subnew = '次新股，跌破首日开盘价' }

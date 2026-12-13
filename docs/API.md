@@ -516,8 +516,10 @@ type SubnewScan = {
 
 `subnew.scan` 只看还没被 `QUOTE_MAX_DAYS` 截断的日线：一只上市已久的股票，缓存里第一天
 不是它的上市日，这样的股票被跳过，不算在 `hits` 或 `skipped` 里，只出现在 `checked` 的计数里。
-`hits` 是「现在就跌够了的」，`events` 是「最近才跌破的」——推送记的是后者，两者在同一趟
-日线上一起算出来。
+`hits` 展示当前超跌且年报盈利的候选。新版 `events` 只保留确认通过的信号，`days` 按确认日计算。
+首次跌破为 T，要求市场快照年报的公告日不晚于 T 且归母净利润为正。T+1 收盘确认，
+默认沪深 300 两日收盘均可用且 T+1 不低于 T。`SUBNEW_MARKET_CONFIRM=0` 取消指数条件，保留等待期。
+`params.market_confirm`、`params.entry_delay` 返回开关和模拟买入延迟。
 
 网页自选页分为手动自选、内置规则1（次新股）、内置规则2（横盘周线突破）。
 两个规则模块按规则读取本信号记录，同股按保留期内首次加入展示，再次命中不重置基准；
@@ -544,6 +546,10 @@ type SignalList = {
     // breakout 的字段：
     ma?: number, above?: number, width?: number, day_gain?: number,
     regime?: string,                        // 信号日大盘的状态
+    // subnew 新版 def=2 的 returns 改按 T+2 开盘，买入日算第 1 日，未买入时为空。
+    // def=1 历史记录继续按加入日收盘。since_added_pct 始终按加入日收盘。
+    entry_delay?: number, confirm_date?: string, market_confirm?: boolean,
+    entry_date?: string, entry_open?: number, np_parent?: number, notice_date?: string, report_period?: string,
     // subnew 的字段：
     age?: number, first_open?: number, line?: number, drop_pct?: number,
     pe_ttm?: number, pb?: number, roe?: number, market_cap?: number,

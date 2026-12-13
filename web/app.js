@@ -1526,7 +1526,7 @@
     return [
       h('section', { class: 'card' },
         h('div', { class: 'card-head' }, h('h2', { text: `内置规则${number}：次新股，跌破首日开盘价` })),
-        h('p', { text: '上市不久、股价已经把上市炒作的热度还回去了的股票。' }),
+        h('p', { text: '仅看已公告年报归母净利润为正的次新股。首次跌破为 T 日，T+1 收盘确认后记录，T+2 开盘模拟买入。' }),
         form,
         h('p', { class: 'muted small mt', text:
           '还没有在全市场上定过“够可靠”的窗口和跌幅——用下面的回测网格自己查一遍，和' +
@@ -1544,10 +1544,13 @@
     const p = res.params || {};
     const f = res.fetch || {};
     box.append(h('div', { class: 'card-head' },
-      h('h2', { text: `${res.hits.length} 只次新股` }),
+      h('h2', { text: `${res.hits.length} 只盈利次新股候选` }),
       h('span', { class: 'muted', text:
         `看了 ${res.checked} 只 · 上市 ${fmtCount(p.list_weeks)} 周以内 · ` +
         `相对首日开盘价跌 ${fmtPct(p.drop_pct, 0)} 以上` })));
+    box.append(h('p', { class: 'muted small', text:
+      (p.market_confirm ? '确认条件为沪深 300 在 T+1 收盘不低于 T 日收盘。' : '已关闭指数确认。') +
+      '下表显示当前超跌候选，已确认信号见下方记录。' }));
     if (!res.hits.length) {
       box.append(h('p', { class: 'muted', text: '没有符合条件的股票。可以把跌幅门槛调低一些再看。' }));
     } else {
@@ -1611,7 +1614,7 @@
     box.append(
       h('div', { class: 'card-head' }, h('h2', { text: '回测胜率' })),
       h('p', { class: 'muted', text:
-        '在全市场次新股的历史上，把“上市多久”和“跌了多少”各扫几档，逐格统计持有一段时间后的胜率，' +
+        '仅用市场快照中已公告且盈利的年报，公告前样本不参与。网格和基准均按 T+2 开盘模拟买入。在全市场次新股的历史上，把“上市多久”和“跌了多少”各扫几档，逐格统计持有一段时间后的胜率，' +
         '和同一批次新股随便哪天买比。第一次要先把全市场日线抓一遍，跟上面筛选共用缓存。' }),
       h('div', { class: 'field-actions' }, run),
       out);
@@ -1702,7 +1705,8 @@
         h('span', { class: 'muted', text: `${res.total} 只 · ${collection ? '按首次加入，新的在前' : '按信号日，新的在前'}` }),
         h('span', { class: 'spacer' }), collection ? null : seg));
       box.append(h('p', { class: 'muted small', text:
-        '以加入时最新交易日的收盘价为基准，次日 / 三日 / 周 / 月为之后第 1 / 3 / 5 / 20 个交易日的累计涨幅，未到期显示 —。截至最新涨幅随每日筛选更新，行情日期见“最新”。' +
+        (rule === 'subnew' ? '新版以 T+2 开盘价为基准，买入当天计第 1 日。旧版沿用加入日收盘价。未到期显示 —。' :
+        '以加入时最新交易日的收盘价为基准，次日 / 三日 / 周 / 月为之后第 1 / 3 / 5 / 20 个交易日的累计涨幅，未到期显示 —。截至最新涨幅随每日筛选更新，行情日期见“最新”。') +
         (collection ? '每日默认规则筛选命中后自动归入本模块，不混入手动自选；同股再次命中不重置加入时间。仅保留信号记录保留期内的数据。' : '') }));
 
       const run = res.last_run;
@@ -1720,11 +1724,11 @@
       box.append(h('div', { class: 'table-wrap' }, h('table', { class: 'watch-table compact-watch' },
         h('thead', {}, h('tr', {},
           h('th', { text: '股票' }), h('th', { text: '板块' }),
-          h('th', { text: '信号日' }), h('th', { text: '大盘' }),
+          h('th', { text: '信号日' }), h('th', { text: rule === 'subnew' ? '模拟买入' : '大盘' }),
           h('th', { text: '加入' }),
           h('th', { class: 'r', text: '信号日收盘' }), h('th', { class: 'r', text: '最新' }),
           h('th', { class: 'r', text: '信号日以来' }),
-          ...['次日涨幅', '三日涨幅', '周涨幅', '月涨幅', '截至最新涨幅'].map(text => h('th', { class: 'r', text })),
+          ...[rule === 'subnew' ? '首日涨幅' : '次日涨幅', '三日涨幅', '周涨幅', '月涨幅', '截至最新涨幅'].map(text => h('th', { class: 'r', text })),
           h('th', { class: 'r', text: 'ROE' }), h('th', { text: '' }))),
         h('tbody', {}, res.items.map(signalRow)))));
       if (res.count < res.total) {
@@ -1744,6 +1748,9 @@
         h('span', { class: 'code', text: s.code })),
       h('td', { 'data-label': '板块', text: s.industry || '—' }),
       h('td', { class: 'date', 'data-label': '信号日', text: s.signal_date }),
+      s.rule === 'subnew' ? h('td', { 'data-label': '模拟买入' },
+        !s.entry_delay ? '旧版 · 加入日收盘' : s.entry_date ? s.entry_date + ' · ' + fmtNum(s.entry_open) : '等待 T+2 开盘',
+        s.entry_delay ? h('span', { class: 'sub', text: s.market_confirm ? '沪深300止跌' : '未启用指数确认' }) : null) :
       h('td', { 'data-label': '大盘', text: (REGIME_WORD[s.regime] || '—') + (s.pushed === 'held' ? '，未推送' : '') }),
       h('td', { class: 'date', 'data-label': '加入', text: fmtTime(s.added_at) }),
       h('td', { class: 'r num', 'data-label': '信号日收盘', text: fmtNum(s.signal_close) }),
@@ -1752,7 +1759,7 @@
       h('td', { class: 'r num', 'data-label': '信号日以来', text: fmtGain(s.since_signal_pct) }),
       ...[['1', '次日涨幅'], ['3', '三日涨幅'], ['5', '周涨幅'], ['20', '月涨幅']].map(([key, label]) =>
         h('td', { class: 'r num', 'data-label': label, text: fmtGain((s.returns || {})[key]) })),
-      h('td', { class: 'r num', 'data-label': '截至最新涨幅', text: fmtGain((s.returns || {}).latest ?? s.since_added_pct) }),
+      h('td', { class: 'r num', 'data-label': '截至最新涨幅', text: fmtGain((s.returns || {}).latest ?? (s.entry_delay ? null : s.since_added_pct)) }),
       h('td', { class: 'r num', 'data-label': 'ROE', text: fmtPct(s.roe) }),
       h('td', { class: 'r col-actions' }, watchButton(s)));
   }

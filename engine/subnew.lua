@@ -28,12 +28,13 @@
 -- Which definition of the rule an entry (engine/signals.lua) was found by:
 -- bump this if the rule's meaning changes (what "first day" means, what
 -- counts as a cross), the same guard backtest_breakout_version gives that
--- rule. Entries of another definition are dropped on load.
-g_exports.subnew_def_version = 1
+-- rule. Version 1 records retain their original return basis.
+g_exports.subnew_def_version = 2
 
 -- The rule's numbers, in one place, from config.
 function g_exports.subnew_params()
     return {
+        market_confirm = cfg_bool('SUBNEW_MARKET_CONFIRM', true),
         list_window = cfg_int('SUBNEW_LIST_WINDOW', 240),  -- trading days ≈ 1 year
         drop_pct = cfg_num('SUBNEW_DROP_PCT', 50),         -- below the first-day open
         horizon = cfg_int('SUBNEW_HORIZON', 60),           -- holding period, trading days
@@ -46,6 +47,27 @@ end
 local AXIS_WINDOW = { 120, 180, 240, 300 }   -- ≈ 6mo, 9mo, 1yr, 15mo
 local AXIS_DROP = { 30, 40, 50, 60 }         -- %
 g_exports.subnew_axes = { list_window = AXIS_WINDOW, drop_pct = AXIS_DROP }
+
+local function confirmation(opts)
+    local enabled = subnew_params().market_confirm
+    local closes = {}
+    if enabled then
+        local doc = quote_series('idx:000300', { offline = opts.offline })
+        for _, r in ipairs(doc and doc.rows or {}) do closes[r.date] = util_num(r.close) end
+    end
+    local clock = schedule_clock(8)
+    return function(px, i)
+        local a, b = px[i].date, px[i+1] and px[i+1].date
+        if not b or b > clock.date or (b == clock.date and clock.hm < '15:00') then return false end
+        if not enabled then return true end
+        return closes[a] and closes[b] and closes[a] > 0 and closes[b] >= closes[a]
+    end
+end
+
+local function profitable(fin, day)
+    return fin and fin.np and fin.np > 0 and type(fin.notice) == 'string'
+        and fin.notice:match('^%d%d%d%d%-%d%d%-%d%d$') and fin.notice <= day
+end
 
 -- Is this series the stock's whole history (px[1] its listing day), or a window
 -- cut at the fetch cap? Anything at or near the cap is treated as truncated.
@@ -84,7 +106,7 @@ function g_exports.subnew_signals(px, opts)
             tested = tested + 1
             local now_below = close <= line
             local crossed = now_below and not below
-            if crossed and (not last_fire or (i - last_fire) >= cooldown) then
+            if crossed and (not opts.require_profit or profitable(opts.annual, px[i].date)) and (not last_fire or (i - last_fire) >= cooldown) then
                 last_fire = i
                 entries[#entries + 1] = {
                     date = px[i].date, index = i, close = close,
@@ -151,6 +173,8 @@ function g_exports.subnew_scan(opts)
 
     local list, kind = strategy_universe(opts)
     if #list == 0 then return nil, 'bad_request', '没有可用的股票（自选为空，或筛选没有结果）' end
+    local annual = market_annual_by_code()
+    opts.confirm = confirmation(opts)
     local fetch, bars_for = strategy_prepare(list, opts)
 
     local hits, events, checked, skipped = {}, {}, 0, {}
@@ -160,9 +184,12 @@ function g_exports.subnew_scan(opts)
         if not px then
             skipped[#skipped + 1] = { code = item.code, reason = tostring(why) }
         else
+            if opts.on_bars then opts.on_bars(item.code, px) end
+            local fin = annual[item.code]
             checked = checked + 1
             local st = subnew_state(px, { list_window = window, drop_pct = drop })
-            if st then
+            if st and profitable(fin, st.last_date) then
+                st.np_parent, st.notice_date = fin.np, fin.notice
                 st.code, st.name, st.industry = item.code, item.name, item.industry
                 st.pe_ttm, st.pb, st.roe, st.market_cap = item.pe_ttm, item.pb, item.roe, item.market_cap
                 hits[#hits + 1] = st
@@ -170,15 +197,18 @@ function g_exports.subnew_scan(opts)
             -- subnew_signals trusts px[1].open as the listing day; subnew_state
             -- already guards that internally, this loop must guard it itself.
             if days and not truncated(px) then
-                local found = subnew_signals(px, { list_window = window, drop_pct = drop, cooldown = cooldown })
+                local found = subnew_signals(px, { list_window = window, drop_pct = drop, cooldown = cooldown, require_profit = true, annual = fin })
                 local newest
                 for _, e in ipairs(found.entries) do
-                    if e.index > #px - days and (not newest or e.index > newest.index) then newest = e end
+                    if e.index + 1 > #px - days and opts.confirm(px, e.index)
+                        and (not newest or e.index > newest.index) then newest = e end
                 end
                 if newest then
                     local last = px[#px]
                     events[#events + 1] = {
                         code = item.code, name = item.name, industry = item.industry,
+                        np_parent = fin.np, notice_date = fin.notice, report_period = fin.period,
+                        confirm_date = px[newest.index + 1].date, market_confirm = d.market_confirm,
                         date = newest.date, close = newest.close, age = newest.age,
                         first_open = newest.first_open, line = newest.line, drop_pct = newest.drop_pct,
                         bars_ago = #px - newest.index,
@@ -215,12 +245,13 @@ function g_exports.subnew_scan(opts)
     return {
         universe = kind, checked = checked, fetch = fetch,
         params = { list_window = window, drop_pct = drop,
-                   list_weeks = window / 5, days = days },
+                   list_weeks = window / 5, days = days, market_confirm = d.market_confirm, entry_delay = 2 },
         configured = configured,
         hits = util_json_array(hits),
         events = days and util_json_array(events) or nil,
         skipped = util_json_array(skipped),
-        note = '这是筛选，不是结论：上市一年内、相对首日开盘价跌了这么多，只说明它便宜过发行时的热度，' ..
+        note = '仅纳入已公告年报归母净利润为正的股票，信号后第 2 个交易日开盘模拟买入。' ..
+               '这是筛选，不是结论：上市一年内、相对首日开盘价跌了这么多，只说明它便宜过发行时的热度，' ..
                '公司值不值得买仍要看财报、估值和检查清单。跌幅相对的是前复权后的首日开盘价。',
     }
 end
@@ -245,7 +276,7 @@ local function cell_key(window, drop) return string.format('%d|%g', window, drop
 
 -- One stock's contribution to every cell: the forward returns of its entries
 -- and how the take-profit / stop-loss barriers went. Pure.
-local function collect(px, opts)
+local function collect(px, opts, fin)
     local horizon = opts.horizon or 60
     local windows = opts.list_window or AXIS_WINDOW
     local drops = opts.drop_pct or AXIS_DROP
@@ -253,20 +284,26 @@ local function collect(px, opts)
     for _, window in ipairs(windows) do
         for _, drop in ipairs(drops) do
             local found = subnew_signals(px, { list_window = window, drop_pct = drop,
-                                               cooldown = opts.cooldown })
-            local rets = {}
+                                               cooldown = opts.cooldown, require_profit = true, annual = fin })
+            local rets, entries = {}, {}
             for _, e in ipairs(found.entries) do
-                local to = px[e.index + horizon]
-                local a, b = e.close, to and util_num(to.close)
-                if a and b and a > 0 then rets[#rets + 1] = (b / a - 1) * 100 end
+                local buy = px[e.index + 2]
+                local a = buy and util_num(buy.open)
+                if a and a > 0 and opts.confirm(px, e.index) then
+                    -- barrier starts on index+1, including the entry session.
+                    entries[#entries + 1] = { index = e.index + 1, close = a }
+                    local to = px[e.index + 1 + horizon]
+                    local b = to and util_num(to.close)
+                    if b then rets[#rets + 1] = (b / a - 1) * 100 end
+                end
             end
-            local barrier = backtest_barrier(found.entries, px, {
+            local barrier = backtest_barrier(entries, px, {
                 take_profit = opts.take_profit, stop_loss = opts.stop_loss,
                 horizon = opts.barrier_horizon or horizon,
             })
             out[cell_key(window, drop)] = {
                 list_window = window, drop_pct = drop,
-                entries = #found.entries, rets = rets,
+                entries = #entries, rets = rets,
                 hit_tp = barrier.hit_tp, hit_sl = barrier.hit_sl, neither = barrier.neither,
             }
         end
@@ -328,6 +365,8 @@ function g_exports.subnew_backtest(opts)
 
     local list, kind = strategy_universe(opts)
     if #list == 0 then return nil, 'bad_request', '没有可用的股票（自选为空，或筛选没有结果）' end
+    local annual = market_annual_by_code()
+    opts.confirm = confirmation(opts)
     local fetch, bars_for = strategy_prepare(list, opts)
 
     local collected, used, skipped, truncated_n = {}, {}, {}, 0
@@ -342,16 +381,17 @@ function g_exports.subnew_backtest(opts)
         elseif not (px[1] and util_num(px[1].open)) then
             skipped[#skipped + 1] = { code = item.code, reason = '没有首日开盘价' }
         else
-            collected[#collected + 1] = collect(px, opts)
+            local fin = annual[item.code]
+            collected[#collected + 1] = collect(px, opts, fin)
             used[#used + 1] = { code = item.code, name = item.name, days = #px,
                                 from = px[1].date, to = px[#px].date }
             -- The like-for-like baseline: buy this same young stock on ANY day
             -- inside the widest first-year window, held the same horizon. It is
             -- "a 次新股, without asking that it be down" — so the grid says what
             -- the drop condition adds, not merely that young stocks did a thing.
-            for i = 2, math.min(#px - horizon, max_window + 1) do
-                local a, b = util_num(px[i].close), util_num(px[i + horizon].close)
-                if a and b and a > 0 then base_rets[#base_rets + 1] = (b / a - 1) * 100 end
+            for i = 2, math.min(#px - horizon - 1, max_window + 1) do
+                local a, b = util_num(px[i + 2].open), util_num(px[i + 1 + horizon].close)
+                if profitable(fin, px[i].date) and opts.confirm(px, i) and a and b and a > 0 then base_rets[#base_rets + 1] = (b / a - 1) * 100 end
             end
         end
     end
@@ -400,6 +440,7 @@ function g_exports.subnew_backtest(opts)
         best = ranked[1],
         baseline = stats(base_rets),
         notes = util_json_array({
+            '网格与基准均要求信号日已公告的年报归母净利润为正。仅有快照所载年度，公告前样本排除。T+2 开盘买入，当天计第 1 日。',
             string.format('%d 只完整历史的次新股汇总在一起算；另有 %d 只上市已久、日线被截断，' ..
                           '首日开盘价无从谈起，已排除。', #used, truncated_n),
             '基准是同样这些次新股、同一年窗口里随便哪天买的收益——也就是"买次新股但不要求它跌"。' ..

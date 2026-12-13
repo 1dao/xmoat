@@ -75,7 +75,9 @@ local RULES = {
               days = math.max(1, math.min(cfg_int('SIGNALS_DAYS', 3), 20)),
               on_bars = opts.on_bars, batch = opts.batch })
       end,
-      fields = function(h) return { age = h.age, first_open = h.first_open, line = h.line,
+      fields = function(h) return { entry_delay = 2, confirm_date = h.confirm_date, market_confirm = h.market_confirm,
+                                    np_parent = h.np_parent, notice_date = h.notice_date,
+                                    report_period = h.report_period, age = h.age, first_open = h.first_open, line = h.line,
                                     drop_pct = h.drop_pct } end,
       held = function(h) return false end },
 }
@@ -109,7 +111,7 @@ function g_exports.signals_load()
     local kept, dropped = {}, {}
     for _, s in ipairs(doc.items) do
         local R = BY_ID[s.rule]
-        if R and s.def == R.def then kept[#kept + 1] = s
+        if R and (s.def == R.def or (s.rule == 'subnew' and s.def == 1)) then kept[#kept + 1] = s
         else dropped[s.rule] = (dropped[s.rule] or 0) + 1 end
     end
     for rule, n in pairs(dropped) do
@@ -161,22 +163,35 @@ local function update_returns(s, bars)
     -- Historical snapshot prices can be on a different adjustment basis.
     -- Missing anchors must not produce a gain against a newer close.
     s.since_signal_pct, s.since_added_pct = nil, nil
-    local added
+    local added, signal
     for i, bar in ipairs(bars) do
-        if bar.date == s.signal_date then s.since_signal_pct = pct(last.close, bar.close) end
+        if bar.date == s.signal_date then signal = i; s.since_signal_pct = pct(last.close, bar.close) end
         if bar.date == s.added_date then added = i end
         if added and (not s.signal_date or s.since_signal_pct) then break end
     end
     s.returns = util_copy(s.returns)
     s.returns.latest = nil
-    if not added then return end
-    local base = bars[added].close
+    local base
+    if s.entry_delay then
+        s.returns = {}
+        s.since_added_pct = added and pct(last.close, bars[added].close) or nil
+        s.entry_date, s.entry_open = nil, nil
+        local buy = signal and bars[signal + s.entry_delay]
+        base = buy and util_num(buy.open)
+        if not base or base <= 0 then return end
+        s.entry_date, s.entry_open = buy.date, base
+        added = signal + s.entry_delay - 1
+    elseif added then
+        base = bars[added].close
+    else
+        return
+    end
     for _, horizon in ipairs({ 1, 3, 5, 20 }) do
         local target = bars[added + horizon]
         if target then s.returns[tostring(horizon)] = pct(target.close, base) end
     end
     s.returns.latest = pct(last.close, base)
-    s.since_added_pct = s.returns.latest
+    if not s.entry_delay then s.since_added_pct = s.returns.latest end
 end
 
 -- The manual watchlist uses the same close-to-close horizons. On weekends
@@ -239,6 +254,10 @@ function g_exports.signals_record(rule, scan, source)
                     source = source, pushed = R.held(h) and 'held' or false,
                 }
                 for k, v in pairs(R.fields(h)) do item[k] = v end
+                if item.entry_delay then
+                    local cached = quote_load(item.code)
+                    if cached then update_returns(item, cached.rows) end
+                end
                 added[#added + 1] = item
             end
         end

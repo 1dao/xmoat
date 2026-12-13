@@ -71,6 +71,16 @@ end
 
 -- What a client shows before any screening: whether there is a snapshot, how
 -- old it is, and what it covers.
+-- The snapshot contains one annual period. Never use a later disclosure
+-- to qualify an earlier crossing, even in an offline replay.
+function g_exports.market_annual_by_code()
+    local out = {}
+    for _, row in ipairs(doc and doc.rows or {}) do
+        out[row.code] = { np = util_num(row.np_parent), notice = row.notice_date, period = doc.report_period }
+    end
+    return out
+end
+
 function g_exports.market_status()
     if not doc then
         return { ready = false, refreshing = refreshing,
