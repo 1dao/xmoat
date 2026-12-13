@@ -93,7 +93,8 @@ function g_exports.intraday_quote(code, clock_fn)
     if not valid(q, clock) then
         q = source_em_fetch_intraday(code)
         clock = now(8)
-        if not valid(q, clock) then return nil, '行情无效或过期' end
+        if not session(clock) then return nil, '非交易时段' end
+        if not valid(q, clock) then return nil, '通达信和东方财富均无有效分时行情' end
     end
     return q
 end
@@ -106,7 +107,10 @@ function g_exports.intraday_check(code, days)
     local doc = quote_load(code)
     if not doc or not doc.rows then return nil, 'not_fetched', '请先刷新日线' end
     local q, why = intraday_quote(code)
-    if not q then return nil, 'upstream', why end
+    if not q then
+        if why == '非交易时段' then return nil, 'unavailable', why end
+        return nil, 'upstream', why, clock.date
+    end
     local result, err = intraday_judge(q, doc.rows, days or 21, schedule_clock(8))
     if not result then return nil, 'upstream', err end
     return result
@@ -128,6 +132,19 @@ function g_exports.intraday_record(result)
     return alerts_record(events)
 end
 
+-- Keep data failures separate from trading signals. A persistent outage
+-- should not send the same message every thirty seconds.
+function g_exports.intraday_record_failure(code, date, why)
+    local entry = watch_get(code)
+    if not entry or not entry.position then return 0 end
+    local stock = stock_load(code)
+    return alerts_record({ {
+        id = table.concat({ 'intraday_data', code, date }, ':'),
+        kind = 'intraday_data', code = code, name = stock and stock.name or code,
+        date = date, title = '盘中行情获取失败', detail = why .. '，本次跳过持仓检查',
+    } })
+end
+
 local running, next_run = false, 0
 function g_exports.intraday_tick()
     local seconds = cfg_int('INTRADAY_INTERVAL_SEC', 0)
@@ -142,9 +159,12 @@ function g_exports.intraday_tick()
                 if entry.position then codes[#codes + 1] = entry.code end
             end
             for _, code in ipairs(codes) do
-                local result, reason, msg = intraday_check(code)
+                local result, reason, msg, failed_date = intraday_check(code)
                 if result then added = added + intraday_record(result)
-                elseif reason ~= 'unavailable' then cfg_log_warn('%s intraday: %s', code, msg) end
+                elseif reason ~= 'unavailable' then
+                    cfg_log_warn('%s intraday: %s', code, msg)
+                    if failed_date then added = added + intraday_record_failure(code, failed_date, msg) end
+                end
             end
             if added > 0 then alerts_flush_later() end
         end)

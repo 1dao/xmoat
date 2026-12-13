@@ -484,7 +484,7 @@ local function clip(s, max)
 end
 
 local PROBLEM = { prices = '日线', refresh = '刷新失败', index = '指数日线', review = '复盘没有生成',
-                  signals = '内置规则没有运行', commodity = '商品行情' }
+                  signals = '内置规则没有运行', scan_prices = '选股日线', commodity = '商品行情' }
 
 -- What a check could not fetch, as a few lines for the push. A check that
 -- finds nothing and a check that could not look both end with no alerts;
@@ -492,7 +492,7 @@ local PROBLEM = { prices = '日线', refresh = '刷新失败', index = '指数�
 -- can name five servers each, and the message is 2,000 bytes for everything.
 function g_exports.report_problems_brief(problems)
     if type(problems) ~= 'table' or #problems == 0 then return nil end
-    local L = { '**这次检查有数据没取到**' }
+    local L = { problems[1].kind == 'scan_prices' and '**选股行情获取异常**' or '**这次检查有数据没取到**' }
     local judged = false
     for _, p in ipairs(problems) do
         local who = p.code and string.format('%s（%s）', p.name or p.code,

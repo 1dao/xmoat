@@ -135,36 +135,6 @@ end
 
 -- ── the scan: who is a beaten-down 次新股 right now ──────────────────────────
 
-local PACE_DEFAULT = 1500
-local function scan_source(opts) return opts.price_source or cfg_get('STRATEGY_PRICE_SOURCE', 'tdx') end
-
--- COROUTINE-ONLY. Bars for one code from the cache; a miss is fetched one at a
--- time and paced (it means Eastmoney). Mirrors strategy.lua's bars_for.
-local function bars_for(code, opts)
-    local doc = quote_load(code)
-    if doc and type(doc.rows) == 'table' and #doc.rows > 0 then return doc.rows end
-    if opts.offline then return nil, doc and '缓存为空' or '没有行情缓存' end
-    local pace = opts.pace_ms or cfg_int('STRATEGY_PACE_MS', PACE_DEFAULT)
-    local fresh, ecode = quote_refresh(code, { source = scan_source(opts) })
-    sched_sleep(pace)
-    if not fresh or type(fresh.rows) ~= 'table' or #fresh.rows == 0 then
-        return nil, ecode == 'not_found' and '代码不存在' or '没有行情数据'
-    end
-    return fresh.rows
-end
-
--- COROUTINE-ONLY. Fill the cache for the whole universe in one parallel pass.
-local function prefetch(list, opts)
-    local codes = {}
-    for _, item in ipairs(list) do codes[#codes + 1] = item.code end
-    if opts.offline then return { total = #codes, cached = 0, fetched = 0, failed = util_json_array({}) } end
-    local t0 = util_now_ms()
-    local res = quote_prefetch(codes, { source = scan_source(opts), force = opts.force,
-                                        max_days = opts.bars_days })
-    res.ms = util_now_ms() - t0
-    return res
-end
-
 -- COROUTINE-ONLY. The 次新股 that are down `drop`% or more, now — and, when
 -- `days` is given, who just CROSSED that line within the last `days` trading
 -- days (`events`), the unit the daily push records: "down enough right now"
@@ -181,12 +151,12 @@ function g_exports.subnew_scan(opts)
 
     local list, kind = strategy_universe(opts)
     if #list == 0 then return nil, 'bad_request', '没有可用的股票（自选为空，或筛选没有结果）' end
-    local fetch = prefetch(list, opts)
+    local fetch, bars_for = strategy_prepare(list, opts)
 
     local hits, events, checked, skipped = {}, {}, 0, {}
     for i, item in ipairs(list) do
         if i % 200 == 0 then sched_sleep(1) end
-        local px, why = bars_for(item.code, opts)
+        local px, why = bars_for(item.code)
         if not px then
             skipped[#skipped + 1] = { code = item.code, reason = tostring(why) }
         else
@@ -358,12 +328,12 @@ function g_exports.subnew_backtest(opts)
 
     local list, kind = strategy_universe(opts)
     if #list == 0 then return nil, 'bad_request', '没有可用的股票（自选为空，或筛选没有结果）' end
-    local fetch = prefetch(list, opts)
+    local fetch, bars_for = strategy_prepare(list, opts)
 
     local collected, used, skipped, truncated_n = {}, {}, {}, 0
     local base_rets = {}
     for _, item in ipairs(list) do
-        local px, why = bars_for(item.code, opts)
+        local px, why = bars_for(item.code)
         if not px then
             skipped[#skipped + 1] = { code = item.code, reason = tostring(why) }
         elseif truncated(px) then

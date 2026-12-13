@@ -66,7 +66,7 @@
 | `quote.refresh` | `POST /api/v1/stocks/:code/quotes/refresh` | `full?` | `Quotes`（不含 rows）；已有缓存时只抓最后一天之后的部分 |
 | `backtest.run` | `GET /api/v1/stocks/:code/backtest` | `signal?`，`percentile?`，`take_profit?`，`stop_loss?`，`horizon?`，`cooldown?`，`offline?` | `Backtest`：方向胜率、止盈止损命中率，以及同窗口的基准 |
 | `market.list` | `GET /api/v1/market/list` | `limit?`，`board?`，`industry?`，`keyword?`，`include_st?` | 全市场股票列表（本地快照，不联网） |
-| `strategy.prefetch` | `POST /api/v1/strategy/prefetch` | `codes?` / `universe?` / `limit?`，`bars_days?`，`price_source?` | `{total, cached, fetched, failed, ms}`：把一组股票的日线抓到本地 |
+| `strategy.prefetch` | `POST /api/v1/strategy/prefetch` | `codes?` / `universe?` / `limit?`，`bars_days?`，`price_source?` | `{total, cached, fetched, recovered, failed, ms}`：把一组股票的日线抓到本地 |
 | `backtest.sweep` | `GET /api/v1/stocks/:code/backtest/sweep` | `horizon?`，`ma_days?`，`above_pct?`，`flat_max?`，`objective?`，`min_entries?`，`max_worst?` … | `Sweep`：一只股票上的参数网格 |
 | `strategy.sweep` | `GET /api/v1/strategy/sweep` | 同上，外加 `codes?` / `universe?` / `limit?` 与筛选条件 | `Sweep`：一组股票合在一起拟合 |
 | `strategy.attribute` | `GET /api/v1/strategy/attribute` | 同 scan，外加 `horizon?`，`min_signals?`，`group?` | 按行业/板块/地域分组，每组与自己的基准比 |
@@ -415,7 +415,7 @@ type Sweep = {
   best?: SweepRow,
   neighbours?: { n: number, mean?: number, worst?: number, cells: SweepRow[] },   // subnew.backtest 没有
   baseline: { n: number, win_rate?: number, avg?: number, median?: number, worst?: number },
-  fetch?: { total: number, cached: number, fetched: number, ms?: number, failed: {code, error}[] },
+  fetch?: { total: number, cached: number, fetched: number, recovered: number, ms?: number, failed: {code, error}[] },
   notes: string[],
 }
 
@@ -468,13 +468,20 @@ type Scan = {
     pe_ttm?: number, pb?: number, roe?: number, market_cap?: number,
   }[],                                      // 每只股票只留最近的一次
   skipped: { code: string, reason: string }[],
-  fetch?: { total: number, cached: number, fetched: number, ms?: number, failed: {code, error}[] },
+  fetch?: { total: number, cached: number, fetched: number, recovered: number, ms?: number, failed: {code, error}[] },
   note: string,
 }
 ```
 
 `fetch` 里，已经够新的缓存不论是哪个来源填的都算「本地」：扫描用通达信，
 也不会把自选股那份带换手率的东方财富日线换掉。
+
+股票和指数日线在通达信与东方财富之间双向回退，每个来源最多尝试一轮。切换来源时按新来源独立建立前复权序列。
+批量预取先并行请求通达信，再串行请求东方财富补缺。`recovered` 是 `fetched` 中换源成功的数量。
+`failed` 包含两个来源均未能更新、超时或保存失败的股票。在线扫描及回测跳过这些股票，保留缓存供 `offline=true` 使用。
+同一次 `signals.run` 或每日检查中，两条规则对相同股票池共享预取结果，统计数只计一次。
+只要发生换源或最终失败，即使没有新信号，记录信号的扫描也会通过已配置渠道汇总提醒。
+普通查询和独立预取只返回结果，不主动推送。
 
 ```ts
 type SubnewScan = {
@@ -502,7 +509,7 @@ type SubnewScan = {
     pe_ttm?: number, pb?: number, roe?: number, market_cap?: number,
   }[],                                      // 跌得最多的在前
   skipped: { code: string, reason: string }[],
-  fetch?: { total: number, cached: number, fetched: number, ms?: number, failed: {code, error}[] },
+  fetch?: { total: number, cached: number, fetched: number, recovered: number, ms?: number, failed: {code, error}[] },
   note: string,
 }
 ```
@@ -612,8 +619,8 @@ type Alert = {
   id: string,                               // 由股票和变化内容决定，同一变化只记一次
   seq: number,                              // 单调递增，用于 after_seq 轮询
   code: string, name: string,
-  kind: 'report' | 'dividend' | 'band' | 'percentile' | 'check' | 'level' | 'trend' | 'commodity' | 'intraday_t',
-  // level、trend 和 intraday_t 只对登记了持仓的股票产生
+  kind: 'report' | 'dividend' | 'band' | 'percentile' | 'check' | 'level' | 'trend' | 'commodity' | 'intraday_t' | 'intraday_data',
+  // level、trend、intraday_t 和 intraday_data 只对登记了持仓的股票产生
   rule?: string, // intraday_t 的触发规则
   // commodity 的 code 是监控项的 id（如 'em.113.aum'），不是股票代码；
   // 它另有 dir: 'up' | 'down'、price、date
@@ -656,11 +663,13 @@ type RunResult = {
         | 'index'                           // 复盘里的这个指数用的是缓存
         | 'review'                          // 复盘没有生成
         | 'signals'                         // 内置规则没有运行
+        | 'scan_prices'                     // 选股日线换源或失败，含数量和首个失败示例
         | 'commodity',                      // 这个商品监控项没取到价格（code 是它的 id）
     code?: string, name?: string, error: string,
   }[],
-  signals?: { checked: number, found: number, added: number, held: number,     // 内置规则这次跑的结果
-              days: number, regime?: string },
+  signals?: { [rule: string]: { checked: number, found: number, added: number, held: number,
+              days: number, regime?: string, fetch: { total: number, cached: number, fetched: number,
+              recovered: number, failed: { code: string, error: string }[] } } },
   push: {
     sent: number, skipped?: boolean, busy?: boolean,
     review?: true,                          // 这条推送里带了收盘复盘
@@ -794,6 +803,8 @@ type Insight = {
 ```
 
 ### IntradayCheck
+
+持仓定时检查在通达信和东方财富都没有有效分时行情时记录 `intraday_data`，每只股票每个北京时间日期最多一次。只读查询不记录或推送。
 
 仅在北京时间交易时段读取。非交易时段返回 `unavailable`，缺少日线缓存返回 `not_fetched`，报价过期、无效或振幅样本不足返回 `upstream`。百分数以 5 表示 5%。定时监控与只读查询共用[计算规则](METRICS.md#盘中持仓信号)。
 

@@ -1,7 +1,7 @@
 -- engine/strategy.lua — a price rule applied across many stocks: fitting its
 -- numbers on a pooled history, and scanning for the ones firing now.
 --
--- Exports: strategy_universe, strategy_collect, strategy_pool,
+-- Exports: strategy_universe, strategy_prepare, strategy_collect, strategy_pool,
 --          strategy_sweep, strategy_scan, strategy_attribute, strategy_rules
 --
 -- WHY THIS EXISTS SEPARATELY FROM backtest.lua. That file answers "what would
@@ -24,34 +24,36 @@
 -- taking a couple of minutes and taking half an hour of HTTPS handshakes that
 -- the server eventually refuses.
 
--- A stock the cache has never seen needs its WHOLE history, half a megabyte
--- of it, and the quote server starts dropping connections when those arrive
--- back to back — measured, not guessed: forty in a row lost nineteen. So this
--- path paces itself far more slowly than a single refresh does, and gives a
--- dropped connection one more chance after a longer pause.
-local PACE_DEFAULT = 1500
-local RETRY_PAUSE_MS = 3000
-
--- Which source a wide scan pulls from. TDX by default: it is the one that can
--- answer hundreds of stocks without falling over. STRATEGY_PRICE_SOURCE=em
--- goes back to Eastmoney, slowly.
-local function scan_source(opts)
-    return opts.price_source or cfg_get('STRATEGY_PRICE_SOURCE', 'tdx')
-end
-
--- COROUTINE-ONLY. Fill the cache for the whole universe before anything is
--- computed: one pass, in parallel, with the failures listed rather than
--- retried forever.
-local function prefetch(list, opts)
+-- The daily rules share the same universe. One failure must not trigger
+-- another market-wide retry, or let stale bars create a new signal.
+function g_exports.strategy_prepare(list, opts)
     local codes = {}
     for _, item in ipairs(list) do codes[#codes + 1] = item.code end
-    if opts.offline then return { total = #codes, cached = 0, fetched = 0,
-                                  failed = util_json_array({}) } end
-    local t0 = util_now_ms()
-    local res = quote_prefetch(codes, { source = scan_source(opts), force = opts.force,
-                                        max_days = opts.bars_days })
-    res.ms = util_now_ms() - t0
-    return res
+    local batch = opts.batch
+    local key = batch and table.concat(codes, ',')
+    local res
+    if opts.offline then
+        res = { total = #codes, cached = 0, fetched = 0, recovered = 0, failed = util_json_array({}) }
+    elseif batch and batch.key == key then
+        res = batch.fetch
+    else
+        local t0 = util_now_ms()
+        res = quote_prefetch(codes, {
+            source = opts.price_source or cfg_get('STRATEGY_PRICE_SOURCE', 'tdx'),
+            force = opts.force, max_days = opts.bars_days,
+        })
+        res.ms = util_now_ms() - t0
+        if batch then batch.key, batch.fetch = key, res end
+    end
+    local failed = {}
+    for _, f in ipairs(res.failed) do failed[f.code] = f.error end
+    local function bars_for(code)
+        if failed[code] then return nil, failed[code] end
+        local doc = quote_load(code)
+        if doc and type(doc.rows) == 'table' and #doc.rows > 0 then return doc.rows, doc end
+        return nil, doc and '缓存为空' or '没有行情缓存'
+    end
+    return res, bars_for
 end
 
 -- Codes to work on. `codes` wins; otherwise the watchlist, or the market
@@ -95,29 +97,6 @@ function g_exports.strategy_universe(opts)
         if #out >= limit then break end
     end
     return out, 'watchlist'
-end
-
--- COROUTINE-ONLY. The bars for one code, from the cache when they are there.
--- Returns rows, or nil plus a reason. `pace` is slept AFTER a fetch, not after
--- a cache hit, so a warm universe costs nothing.
-local function bars_for(code, opts)
-    local doc = quote_load(code)
-    if doc and type(doc.rows) == 'table' and #doc.rows > 0 then return doc.rows, doc end
-    if opts.offline then return nil, doc and '缓存为空' or '没有行情缓存' end
-    -- The prefetch already tried; this is the one-at-a-time fallback for a
-    -- code it could not get, and it is paced because it means Eastmoney.
-    local pace = opts.pace_ms or cfg_int('STRATEGY_PACE_MS', PACE_DEFAULT)
-    local fresh, ecode, err = quote_refresh(code, { source = scan_source(opts) })
-    sched_sleep(pace)
-    if not fresh and ecode ~= 'not_found' then
-        sched_sleep(RETRY_PAUSE_MS)
-        fresh, ecode, err = quote_refresh(code, { source = scan_source(opts) })
-        sched_sleep(pace)
-    end
-    if not fresh or type(fresh.rows) ~= 'table' or #fresh.rows == 0 then
-        return nil, tostring(err or '没有行情数据')
-    end
-    return fresh.rows, fresh
 end
 
 local function cell_key(n, flat, above)
@@ -226,13 +205,13 @@ function g_exports.strategy_sweep(opts)
     local list, kind = strategy_universe(opts)
     if #list == 0 then return nil, 'bad_request', '没有可用的股票（自选为空，或筛选没有结果）' end
 
-    local fetch = prefetch(list, opts)
+    local fetch, bars_for = strategy_prepare(list, opts)
     local collected, used, skipped = {}, {}, {}
     local base_rets = {}
     local look = opts.flat_lookback or backtest_breakout_params().flat_lookback
     local first_offset = math.max(table.unpack(opts.ma_days or backtest_sweep_axes.ma_days)) + look
     for _, item in ipairs(list) do
-        local px, why = bars_for(item.code, opts)
+        local px, why = bars_for(item.code)
         if not px or #px < horizon + first_offset then
             skipped[#skipped + 1] = { code = item.code,
                                       reason = px and '日线太短' or tostring(why) }
@@ -401,7 +380,7 @@ function g_exports.strategy_scan(opts)
     local list, kind = strategy_universe(opts)
     if #list == 0 then return nil, 'bad_request', '没有可用的股票（自选为空，或筛选没有结果）' end
 
-    local fetch = prefetch(list, opts)
+    local fetch, bars_for = strategy_prepare(list, opts)
 
     -- The market's state on each signal day, from the index the review reads
     -- and by the review's own definition of 多头. A signal on a day that was
@@ -430,7 +409,7 @@ function g_exports.strategy_scan(opts)
         -- host serves every other request from this same thread: hand it back
         -- now and then, so the rest of the page still answers meanwhile.
         if i % 200 == 0 then sched_sleep(1) end
-        local px, why = bars_for(item.code, opts)
+        local px, why = bars_for(item.code)
         if px and opts.on_bars then opts.on_bars(item.code, px) end
         if not px or #px < p.ma_days + p.flat_lookback + 1 then
             skipped[#skipped + 1] = { code = item.code,
@@ -564,7 +543,7 @@ function g_exports.strategy_attribute(opts)
     local list, kind = strategy_universe(opts)
     if #list == 0 then return nil, 'bad_request', '没有可用的股票（自选为空，或筛选没有结果）' end
 
-    local fetch = prefetch(list, opts)
+    local fetch, bars_for = strategy_prepare(list, opts)
     local regions = groups_regions({ offline = opts.offline })
     if not regions then cfg_log_warn('没有地域映射，只能按行业和板块分组') end
 
@@ -575,7 +554,7 @@ function g_exports.strategy_attribute(opts)
     for _, k in ipairs(kinds) do cells[k] = {} end
 
     for _, item in ipairs(list) do
-        local px, why = bars_for(item.code, opts)
+        local px, why = bars_for(item.code)
         if not px or #px < horizon + (opts.ma_days or d.ma_days) + (opts.flat_lookback or d.flat_lookback) then
             skipped[#skipped + 1] = { code = item.code, reason = px and '日线太短' or tostring(why) }
         else

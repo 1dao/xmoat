@@ -331,6 +331,9 @@ local function test_analysis()
 end
 
 -- A transport that answers from the recorded fixtures.
+-- An empty EM fixture now tries the other server as well. Keep that offline.
+local function empty_tdx() return string.pack('<I2', 0) end
+
 local function fixture_transport(url)
     local function body(name)
         return { status = 200, headers = {}, body = util_file_read('test/fixtures/' .. name) }
@@ -1433,8 +1436,47 @@ local function test_quote()
     eq('with its bars from TDX', quote_status('600519').source, 'tdx')
     eq('up to the day TDX has', quote_status('600519').last_date, '2026-09-18')
     __net_set_transport(fixture_transport)
-    api_call('quote.refresh', { code = '600519' })       -- as the later sections expect
-    __tdx_set_transport(nil)
+    __tdx_set_transport(function() return nil, 'truncated response' end)
+    local no_reverse = quote_refresh('600519', { source = 'tdx', fallback = false })
+    eq('explicit single-source TDX never uses Eastmoney', no_reverse, nil)
+    local reverse = quote_prefetch({ '600519' }, { source = 'tdx', force = true })
+    eq('a failed TDX scan recovers through EM', reverse.recovered, 1)
+    eq('recovered quotes count as fetched', reverse.fetched, 1)
+    eq('recovered quotes are not failures', #reverse.failed, 0)
+    eq('reverse fallback replaces the whole series', #quote_load('600519').rows, 11)
+    eq('reverse fallback records its source', quote_status('600519').source, 'em')
+    local note = alerts_fetch_problem(reverse)
+    check('recovery alone is reported', note and note.error:find('换源成功 1 只', 1, true))
+    __tdx_set_transport(function(req)
+        if req.msg == 'xdxr' then return nil, 'no adjustments' end
+        return tdx_up(req)
+    end)
+    eq('missing adjustment data also triggers fallback',
+        quote_refresh('600519', { source = 'tdx' }).source, 'em')
+    __tdx_set_transport(empty_tdx)
+    eq('empty primary bars try the other source', quote_refresh('600519', { source = 'tdx' }).source, 'em')
+    local primary, active, peak = 0, 0, 0
+    __tdx_set_transport(function()
+        primary = primary + 1
+        return nil, 'truncated response'
+    end)
+    __net_set_transport(function(url)
+        eq('finish TDX pass before paced retries', primary, 2)
+        active = active + 1
+        peak = math.max(peak, active)
+        sched_sleep(1)
+        active = active - 1
+        return fixture_transport(url)
+    end)
+    local mixed = quote_prefetch({ '000002', '600519' }, { source = 'tdx', force = true, workers = 2 })
+    eq('parallel workers share one EM retry lane', peak, 1)
+    eq('a failed retry does not block the rest', mixed.recovered, 1)
+    eq('only the code without either source failed', #mixed.failed, 1)
+    eq('it names that code', mixed.failed[1].code, '000002')
+    check('a retry error reports both providers', mixed.failed[1].error:find('通达信', 1, true)
+        and mixed.failed[1].error:find('东方财富', 1, true))
+    __net_set_transport(fixture_transport)
+    __tdx_set_transport(empty_tdx)
 
     -- A series without turnover says why it has no chips, instead of calling
     -- the history thin.
@@ -2133,7 +2175,7 @@ local function test_market()
     eq('a fresh Eastmoney series counts as cached for a TDX scan', pf.cached, 1)
     eq('so TDX is not asked', tdx_asked, 0)
     eq('and the series keeps its source', quote_status('600001').source, 'em')
-    __tdx_set_transport(nil)
+    __tdx_set_transport(empty_tdx)
 
     local scan = api_call('strategy.scan', { rule = 'breakout', universe = 'market', limit = 6000,
                                              ma_weeks = 8, flat_weeks = 5, above_pct = 3, offline = true,
@@ -2345,6 +2387,39 @@ local function test_market()
     eq('a watch added before available prices has no invented baseline',
         signals_watch_returns('600002', util_date_add_days(today, -1)), nil)
     util_file_remove(store_dir() .. '/quotes/600002.json')
+
+    -- A stale breakout in the cache must not become a new signal when both
+    -- providers fail. The two rules share the attempt and a single digest.
+    seed('600001', { 104 })
+    local stale = quote_load('600001')
+    stale.fetched_at = nil
+    store_save('quote:600001', stale)
+    seed('300002', { 100 })
+    local asks = 0
+    __tdx_set_transport(function(req)
+        if req.code == '600001' then asks = asks + 1 end
+        return nil, 'truncated response'
+    end)
+    pushes = {}
+    local bad = api_call('alerts.run')
+    check('partial quote failures still return a check', bad.ok, bad.error and bad.error.message)
+    eq('both scans share the failed request', asks, 1)
+    local failures = 0
+    for _, problem in ipairs(bad.data.problems) do
+        if problem.kind == 'scan_prices' then failures = failures + 1 end
+    end
+    eq('one market failure summary across rules', failures, 1)
+    for _, rule in ipairs({ 'breakout', 'subnew' }) do
+        local r = bad.data.signals[rule]
+        eq(rule .. ' skips stale bars', r.checked, 1)
+        eq(rule .. ' preserves the failed code', r.fetch.failed[1].code, '600001')
+        eq(rule .. ' records no stale signal', r.added, 0)
+    end
+    eq('one push even on a quiet day', #pushes, 1)
+    check('the digest names the failed code and reason', pushes[1] and pushes[1]:find('失败跳过 1 只', 1, true)
+        and pushes[1]:find('600001', 1, true) and pushes[1]:find('truncated response', 1, true), pushes[1])
+    eq('the cache survives for explicit offline use', #scan_of().hits, 1)
+    __tdx_set_transport(empty_tdx)
 
     __notify_set_channels(nil)
     __net_set_transport(nil)
@@ -3117,7 +3192,11 @@ local function test_intraday()
     assert(watch_update(code, { position = { cost = 100 } }))
     eq('each rule has its own event', intraday_record(r), 3)
     eq('rerun is idempotent', intraday_record(r), 0)
+    eq('an intraday outage creates its own alert', intraday_record_failure(code, day, '无有效行情'), 1)
+    eq('same outage on the next tick is silent', intraday_record_failure(code, day, '无有效行情'), 0)
     watch_remove(code)
+    eq('no outage alert after removing the holding',
+        intraday_record_failure(code, util_date_add_days(day, 1), '无有效行情'), 0)
     clock.hm = '10:00'
     eq('stale quote refused', intraday_judge(q, rows, 21, clock), nil)
     for _, hm in ipairs({'09:00','11:45','15:10'}) do
@@ -3159,7 +3238,7 @@ local function test_intraday()
         if req.msg == 'minutes' then return minute end
     end)
     local live = assert(tdx_intraday(code))
-    __tdx_set_transport(nil)
+    __tdx_set_transport(empty_tdx)
     eq('TDX minute day', live.minutes[1].date, day)
     eq('TDX minute time', live.minutes[1].hm, '09:55')
     near('TDX average price', live.avg_price, 10, 0.01)
@@ -3175,7 +3254,7 @@ local function test_intraday()
     clock.hm = '10:33'
     eq('stale fallback quote refused', intraday_quote(code, function() return clock end), nil)
     __net_set_transport(nil)
-    __tdx_set_transport(nil)
+    __tdx_set_transport(empty_tdx)
 end
 
 local function run_all()
@@ -3232,6 +3311,7 @@ return {
             return
         end
         http_install_api()
+        __tdx_set_transport(empty_tdx)
         -- The daily check's whole-market rule is not what a test of the
         -- watchlist asks; test_market turns it on for its own section.
         __signals_set_daily(false)

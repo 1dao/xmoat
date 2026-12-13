@@ -1433,6 +1433,7 @@
     }
     if (isNum(f.total)) {
       lines.push(`行情：本地 ${f.cached} 只，新抓 ${f.fetched} 只` +
+        (f.recovered ? `，换源成功 ${f.recovered} 只` : '') +
         (f.failed && f.failed.length ? `，失败 ${f.failed.length} 只` : '') +
         (isNum(f.ms) ? `，用时 ${fmtNum(f.ms / 1000, 1)} 秒` : '') + '。');
     }
@@ -1572,6 +1573,7 @@
     }
     if (isNum(f.total)) {
       lines.push(`行情：本地 ${f.cached} 只，新抓 ${f.fetched} 只` +
+        (f.recovered ? `，换源成功 ${f.recovered} 只` : '') +
         (f.failed && f.failed.length ? `，失败 ${f.failed.length} 只` : '') +
         (isNum(f.ms) ? `，用时 ${fmtNum(f.ms / 1000, 1)} 秒` : '') + '。');
     }
@@ -1784,6 +1786,7 @@
     percentile: { icon: '📊', label: '估值分位' },
     check: { icon: '🔎', label: '检查清单' },
     intraday_t: { icon: '⏱', label: '盘中' },
+    intraday_data: { icon: '⚠', label: '盘中行情' },
     commodity: { icon: '📈', label: '商品' },
   };
   const PUSHED = { true: '已推送', false: '待推送', skipped: '未配置推送', failed: '推送失败' };

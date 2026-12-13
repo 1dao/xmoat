@@ -1,7 +1,7 @@
 -- engine/alerts.lua — the alert log, pushing it, and the check that fills it.
 --
 -- Exports: alerts_load, alerts_record, alerts_list, alerts_pending,
---          alerts_flush, alerts_flush_later, alerts_run, alerts_running
+--          alerts_flush, alerts_flush_later, alerts_fetch_problem, alerts_run, alerts_running
 --
 -- Events are recorded wherever a refresh happens — a scheduled run, the
 -- "refresh" button, the CLI — because the comparison that finds them is
@@ -170,7 +170,7 @@ function g_exports.alerts_flush(opts)
             -- asked for every trading day.
             local body = table.concat(tail, '\n\n')
             msg = { title = found and string.format('xmoat 新信号 %d 只', #fresh)
-                        or trouble and 'xmoat 检查：有数据没取到'
+                        or trouble and 'xmoat 检查：数据源异常'
                         or 'xmoat 收盘复盘 ' .. tostring(opts.review.as_of or util_today()),
                     markdown = body, text = body, events = {} }
         end
@@ -201,10 +201,24 @@ function g_exports.alerts_flush(opts)
     return result
 end
 
+-- One summary per market fetch, even if no rule fired. Keep the full list
+-- in fetch.failed for the caller, never in a size-limited push.
+function g_exports.alerts_fetch_problem(fetch)
+    if not fetch then return end
+    local failed, recovered = fetch.failed or {}, fetch.recovered or 0
+    if #failed == 0 and recovered == 0 then return end
+    local msg = string.format('共 %d 只，换源成功 %d 只，失败跳过 %d 只',
+        fetch.total, recovered, #failed)
+    if failed[1] then
+        msg = msg .. '。' .. failed[1].code .. ' ' .. failed[1].error
+    end
+    return { kind = 'scan_prices', error = msg }
+end
+
 -- Flush on a coroutine of its own, so a refresh answers its caller without
 -- waiting on WeCom. Safe from any coroutine.
-function g_exports.alerts_flush_later()
-    sched_spawn('alerts flush', alerts_flush)
+function g_exports.alerts_flush_later(problems)
+    sched_spawn('alerts flush', alerts_flush, { problems = problems })
 end
 
 function g_exports.alerts_running()
@@ -298,10 +312,16 @@ function g_exports.alerts_run()
         -- rule, not a missing check — the others still run.
         local signals, signals_held = {}, nil
         if signals_daily() then
+            local batch, reported = {}, nil
             for _, rule in ipairs(signals_rule_ids()) do
-                local sok, sres, _, serr = pcall(signals_run, rule, 'daily')
+                local sok, sres, _, serr = pcall(signals_run, rule, 'daily', batch)
                 if sok and sres then
                     signals[rule] = sres
+                    if sres.fetch ~= reported then
+                        reported = sres.fetch
+                        local problem = alerts_fetch_problem(reported)
+                        if problem then table.insert(problems, 1, problem) end
+                    end
                     -- Only breakout has a market-switch hold-back today; the
                     -- tail line in alerts_flush is written for one rule's
                     -- worth, so only the one that can produce it sets this.

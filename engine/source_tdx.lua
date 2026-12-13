@@ -84,15 +84,9 @@ function g_exports.source_tdx_fetch_kline(sec, count, opts)
     -- Still through the adjustment, for the daily change it computes.
     if opts.index then return { code = code, rows = source_tdx_adjust(raw, {}) } end
 
-    -- The ex-rights records are a second small request. Without them the
-    -- prices are still prices — they are simply unadjusted — so a failure
-    -- here is logged and the bars are kept.
+    -- Missing adjustments cannot be stored as forward-adjusted bars.
     local events, xerr = tdx_xdxr(code)
-    if not events then
-        cfg_log_warn('tdx %s: ex-rights records unavailable (%s), prices left unadjusted',
-            code, tostring(xerr))
-        events = {}
-    end
+    if not events then return nil, '除权数据获取失败：' .. tostring(xerr) end
     return { code = code, rows = source_tdx_adjust(raw, events),
              adjusted = #events > 0 or nil }
 end

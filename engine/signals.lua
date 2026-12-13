@@ -57,7 +57,7 @@ local RULES = {
       scan = function(opts)
           return strategy_scan({ universe = 'market', limit = 6000,
               days = math.max(1, math.min(cfg_int('SIGNALS_DAYS', 3), 20)),
-              on_bars = opts.on_bars })
+              on_bars = opts.on_bars, batch = opts.batch })
       end,
       fields = function(h) return { ma = h.ma, above = h.above, width = h.width, day_gain = h.day_gain,
                                     regime = h.regime } end,
@@ -73,7 +73,7 @@ local RULES = {
       scan = function(opts)
           return subnew_scan({ universe = 'market', limit = 6000,
               days = math.max(1, math.min(cfg_int('SIGNALS_DAYS', 3), 20)),
-              on_bars = opts.on_bars })
+              on_bars = opts.on_bars, batch = opts.batch })
       end,
       fields = function(h) return { age = h.age, first_open = h.first_open, line = h.line,
                                     drop_pct = h.drop_pct } end,
@@ -371,7 +371,7 @@ end
 -- missed (the host was off, a holiday was mistaken for a trading day) still
 -- finds what fired meanwhile — kept once each, whatever the overlap.
 -- Returns the scan's summary with `added`, or nil plus (code, message).
-function g_exports.signals_run(rule, source)
+function g_exports.signals_run(rule, source, batch)
     local R = BY_ID[rule]
     if not R then return nil, 'bad_request', '未知规则：' .. tostring(rule) end
     local status = market_status()
@@ -381,7 +381,7 @@ function g_exports.signals_run(rule, source)
         local got, _, err = market_refresh()
         if not got then return nil, 'upstream', '没有全市场快照，抓取也失败了：' .. tostring(err) end
     end
-    local res, ecode, emsg = R.scan({ on_bars = signals_price_updater() })
+    local res, ecode, emsg = R.scan({ on_bars = signals_price_updater(), batch = batch })
     if not res then return nil, ecode, emsg end
     local added, held = signals_record(rule, res, source or 'daily')
     local hits = res[R.hits_field] or {}

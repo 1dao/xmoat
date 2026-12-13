@@ -877,7 +877,8 @@ local function install_strategy()
                 if res.configured then
                     local added, held = signals_record('breakout', res, 'web')
                     res.recorded = { added = added, held = held, pushing = #notify_channels() > 0 }
-                    if added > held then alerts_flush_later() end
+                    local problem = alerts_fetch_problem(res.fetch)
+                    if added > held or problem then alerts_flush_later({ problem }) end
                 else
                     signals_save()
                     res.recorded = { added = 0, note = '参数和内置默认不同，这次的结果不记入信号记录' }
@@ -978,7 +979,8 @@ local function install_strategy()
                 if res.configured then
                     local added, held = signals_record('subnew', res, 'web')
                     res.recorded = { added = added, held = held, pushing = #notify_channels() > 0 }
-                    if added > held then alerts_flush_later() end
+                    local problem = alerts_fetch_problem(res.fetch)
+                    if added > held or problem then alerts_flush_later({ problem }) end
                 else
                     signals_save()
                     res.recorded = { added = 0, note = '参数和内置默认不同，这次的结果不记入信号记录' }
@@ -1058,10 +1060,19 @@ local function install_strategy()
         handler = function(p)
             local rules = p.rule and { p.rule } or signals_rule_ids()
             local by_rule, added, problems = {}, 0, {}
+            local batch, warnings, reported = {}, {}, nil
             for _, rule in ipairs(rules) do
-                local res, ecode, emsg = signals_run(rule, 'manual')
+                local res, ecode, emsg = signals_run(rule, 'manual', batch)
                 if res then
                     by_rule[rule] = res
+                    if res.fetch ~= reported then
+                        reported = res.fetch
+                        local problem = alerts_fetch_problem(reported)
+                        if problem then
+                            warnings[#warnings + 1] = problem
+                            problems[#problems + 1] = { rule = rule, code = problem.kind, message = problem.error }
+                        end
+                    end
                     added = added + res.added
                 else
                     problems[#problems + 1] = { rule = rule, code = ecode, message = emsg }
@@ -1071,7 +1082,7 @@ local function install_strategy()
                 local first = problems[1] or {}
                 return nil, first.code or 'internal', first.message or '运行失败'
             end
-            if added > 0 then alerts_flush_later() end
+            if added > 0 or #warnings > 0 then alerts_flush_later(warnings) end
             return { added = added, rules = by_rule,
                      problems = #problems > 0 and util_json_array(problems) or nil }
         end,

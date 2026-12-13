@@ -34,22 +34,32 @@
 -- Asking for a source the cache was not filled with refetches the whole series
 -- rather than splicing two of them together.
 --
--- WHEN EASTMONEY REFUSES, TDX. Its quote server blocks an address outright
--- for a while — every request cut off in 160 ms, whatever the host or scheme —
--- and a check that runs on such a day would otherwise judge today against
--- last week's bars and say nothing. So an Eastmoney failure is retried on TDX
--- and the cache records that TDX filled it. The price is paid in turnover:
--- no chip distribution until Eastmoney answers again, and then one whole
--- refetch from it, because the next request asks for Eastmoney as before.
--- Not the other way round: a scan that loses TDX would turn into hundreds of
--- Eastmoney requests in a row, which is exactly what gets an address blocked.
-
-local OVERLAP_DAYS = 10          -- calendar days re-fetched to catch adjustment
-local FALLBACK = { em = 'tdx' }  -- which source a failed fetch is retried on
+-- Try the other source once, including failures during a full adjustment
+-- refetch. A batch shares one paced Eastmoney lane even with 32 TDX workers.
+local OVERLAP_DAYS = 10
+local FALLBACK = { em = 'tdx', tdx = 'em' }
 local LABEL = { em = '东方财富', tdx = '通达信' }
 local DRIFT = 0.002              -- 0.2%: rounding differs, an adjustment does not
 
-local inflight = {}              -- store key -> true while a fetch runs
+local inflight = {}
+local em_busy, em_ready = false, 0
+
+local function batch_em(sec, from, deadline)
+    local function available() return not em_busy and util_now_ms() >= em_ready end
+    -- Several waiters can wake on one tick. Only the first can take the lane.
+    while not available() do
+        local left = deadline - util_now_ms()
+        if left <= 0 then return nil, '预取超时' end
+        sched_wait_until(available, left)
+    end
+    if util_now_ms() >= deadline then return nil, '预取超时' end
+    em_busy = true
+    local ok, res, err = pcall(source_em_fetch_kline, sec, from)
+    em_busy = false
+    em_ready = util_now_ms() + cfg_int('STRATEGY_PACE_MS', 1500)
+    if not ok then return nil, tostring(res) end
+    return res, err
+end
 
 -- 'idx:000001' is an index, a bare code is a stock. Returns
 --   { key, kind, sec = { code, market } }
@@ -139,20 +149,20 @@ function g_exports.quote_refresh(code, opts)
     local t, terr = quote_resolve(code)
     if not t then return nil, 'bad_request', terr end
 
-    if inflight[t.key] then
-        sched_wait_until(function() return not inflight[t.key] end, 120000)
-        local kept = store_load(t.key)
-        if kept then return kept end
-        return nil, 'upstream', '并发的行情刷新失败了'
+    -- A waiter must observe the owner's failure too, even with an old cache.
+    local job = inflight[t.key]
+    if job then
+        if not sched_wait_until(function() return job.done end, 120000) then
+            return nil, 'upstream', '等待并发行情刷新超时'
+        end
+        return job.doc, job.ecode, job.emsg
     end
-    inflight[t.key] = true
+    job = {}
+    inflight[t.key] = job
     local ok, doc, ecode, emsg = pcall(function()
         local old, lerr = store_load(t.key)
         if lerr then cfg_log_warn('%s: cached prices unreadable, refetching all: %s', t.key, lerr) end
-        local source = opts.source or cfg_get('PRICE_SOURCE', 'em')
-        -- An index is asked of Eastmoney: the review only needs the four, and
-        -- its series carries the index's name. TDX is the fallback.
-        if t.kind == 'index' then source = 'em' end
+        local source = opts.source or (t.kind == 'index' and 'em' or cfg_get('PRICE_SOURCE', 'em'))
 
         -- What a source may extend: the cached rows if it filled them.
         local function held(src)
@@ -173,42 +183,45 @@ function g_exports.quote_refresh(code, opts)
                 return source_tdx_fetch_kline(t.sec, want, { index = t.kind == 'index' })
             end
             local from = last and util_date_add_days(last, -OVERLAP_DAYS) or nil
+            if opts.deadline then return batch_em(t.sec, from, opts.deadline) end
             return source_em_fetch_kline(t.sec, from)
         end
 
-        local rows = held(source)
-        local res, err = fetch(source, rows)
-        local other = opts.fallback ~= false and FALLBACK[source]
-        if not res and other then
-            cfg_log_warn('%s: %s refused (%s), trying %s', t.key, source, tostring(err), other)
-            local rows2 = held(other)
-            local res2, err2 = fetch(other, rows2)
-            -- An empty answer from the fallback is not "this stock has no
-            -- prices": the source that would know has just failed.
-            if res2 and (#res2.rows > 0 or #rows2 > 0) then
-                source, rows, res = other, rows2, res2
-            else
-                err = string.format('%s %s；%s %s', LABEL[source], tostring(err), LABEL[other],
-                    res2 and '没有数据' or tostring(err2))
+        local function attempt(src)
+            local rows = held(src)
+            local res, err = fetch(src, rows)
+            if not res then return nil, tostring(err) end
+            if #res.rows == 0 then return nil, '没有行情数据', true end
+            local merged, drifted = quote_merge(rows, res.rows)
+            if drifted then
+                -- A changed adjustment invalidates every cached close.
+                local all, why = fetch(src, {})
+                if not all or #all.rows == 0 then
+                    return nil, '重新抓取全部行情失败：' .. tostring(why or '没有数据')
+                end
+                merged = all.rows
+                res.name = all.name or res.name
             end
-        end
-        if not res then return nil, 'upstream', '行情获取失败：' .. tostring(err) end
-        if old and (old.source or 'em') ~= source then
-            cfg_log_info('%s: source changed to %s, refetching the whole series', t.key, source)
-        end
-        if #res.rows == 0 and #rows == 0 then
-            return nil, 'not_found', tostring(code) .. ' 没有行情数据'
+            return { rows = merged, name = res.name, drifted = drifted }
         end
 
-        local merged, drifted = quote_merge(rows, res.rows)
-        if drifted then
-            -- Forward adjustment changed: everything held is on the old basis.
-            cfg_log_info('%s: adjustment changed, refetching the whole series', t.key)
-            local all, aerr = fetch(source, {})
-            if not all then return nil, 'upstream', '重新抓取全部行情失败：' .. tostring(aerr) end
-            merged = all.rows
-            res.name = all.name or res.name
+        local res, err, empty = attempt(source)
+        local other = opts.fallback ~= false and FALLBACK[source]
+        if not res and other then
+            cfg_log_warn('%s: %s failed (%s), trying %s', t.key, source, err, other)
+            local second, why, also_empty = attempt(other)
+            if second then
+                source, res = other, second
+            else
+                empty = empty and also_empty
+                err = string.format('%s %s；%s %s', LABEL[source], err, LABEL[other], why)
+            end
         end
+        if not res then
+            if empty then return nil, 'not_found', tostring(code) .. ' 没有行情数据' end
+            return nil, 'upstream', '行情获取失败：' .. err
+        end
+        local merged, drifted = res.rows, res.drifted
 
         -- Keep the newest QUOTE_MAX_DAYS. Four years covers a 250-day average,
         -- a chip distribution and a backtest over several cycles; the whole
@@ -239,8 +252,9 @@ function g_exports.quote_refresh(code, opts)
     inflight[t.key] = nil
     if not ok then
         cfg_log_error('%s price refresh raised: %s', tostring(code), tostring(doc))
-        return nil, 'internal', '刷新行情时出错'
+        doc, ecode, emsg = nil, 'internal', '刷新行情时出错'
     end
+    job.doc, job.ecode, job.emsg, job.done = doc, ecode, emsg, true
     return doc, ecode, emsg
 end
 
@@ -277,7 +291,7 @@ end
 -- opts = { source, workers, force, max_days, on_progress }
 -- max_days is passed through: bars kept per stock, for when the universe is
 -- the whole market and five years of every one of them is not worth the disk.
--- Returns { total, fetched, cached, failed = { {code, error} } }.
+-- Returns { total, fetched, recovered, cached, failed = { {code, error} } }.
 function g_exports.quote_prefetch(codes, opts)
     opts = opts or {}
     local source = opts.source or cfg_get('PRICE_SOURCE', 'em')
@@ -290,15 +304,37 @@ function g_exports.quote_prefetch(codes, opts)
 
     local queue, next_index = {}, 1
     for _, c in ipairs(codes or {}) do queue[#queue + 1] = c end
-    local out = { total = #queue, fetched = 0, cached = 0, failed = util_json_array({}) }
+    local out = { total = #queue, fetched = 0, cached = 0, recovered = 0, failed = util_json_array({}) }
     if #queue == 0 then return out end
 
+    -- A paced market-wide retry can take hours. Bound a stalled source,
+    -- not the total duration of a batch that keeps making progress.
+    local timeout = cfg_int('PREFETCH_TIMEOUT_MS', 600000)
+    local deadline = util_now_ms() + timeout
+    -- Queue TDX misses separately so a slow HTTPS retry cannot occupy
+    -- every TDX worker and prevent the remaining stocks from being tried.
+    local retry = {}
+    local function complete(code, got, err)
+        if got then
+            deadline = util_now_ms() + timeout
+            out.fetched = out.fetched + 1
+            if got.source ~= source then out.recovered = out.recovered + 1 end
+        elseif err then
+            out.failed[#out.failed + 1] = { code = code, error = tostring(err) }
+        else
+            out.cached = out.cached + 1
+        end
+        if opts.on_progress and (out.fetched + out.cached + #out.failed) % 25 == 0 then
+            opts.on_progress(out)
+        end
+    end
     local running = 0
     local function work()
         while true do
             local i = next_index
             if i > #queue then break end
             next_index = i + 1
+            if i % 200 == 0 then sched_sleep(1) end
             local code = queue[i]
             local doc = quote_load(code)
             -- Fresh is fresh, whichever source filled it: bars are bars to a
@@ -307,32 +343,62 @@ function g_exports.quote_prefetch(codes, opts)
             -- check a whole refetch from the source that blocks addresses.
             local fresh = doc and not opts.force and not quote_is_stale(doc)
             if fresh then
-                out.cached = out.cached + 1
-            else
-                local got, _, err = quote_refresh(code, { source = source, full = opts.force,
-                                                          max_days = opts.max_days })
-                if got then
-                    out.fetched = out.fetched + 1
+                complete(code)
+            elseif util_now_ms() >= deadline then
+                if source == 'tdx' then
+                    retry[#retry + 1] = { code = code, error = '预取超时' }
                 else
-                    out.failed[#out.failed + 1] = { code = code, error = tostring(err) }
+                    complete(code, nil, '预取超时')
+                end
+            else
+                local got, kind, err = quote_refresh(code, {
+                    source = source, full = opts.force, max_days = opts.max_days,
+                    deadline = deadline, fallback = source ~= 'tdx',
+                })
+                if source == 'tdx' and not got and (kind == 'upstream' or kind == 'not_found') then
+                    retry[#retry + 1] = { code = code, error = err }
+                else
+                    complete(code, got, err)
                 end
             end
-            if opts.on_progress and (out.fetched + out.cached + #out.failed) % 25 == 0 then
-                opts.on_progress(out)
-            end
         end
+    end
+
+    local worker_error
+    local function worker()
+        local ok, err = pcall(work)
+        if not ok then worker_error = tostring(err) end
         running = running - 1
     end
 
     for _ = 1, workers do
         running = running + 1
-        sched_spawn('quote prefetch', work)
+        sched_spawn('quote prefetch', worker)
     end
-    -- Each worker runs until the queue is empty; this waits for all of them.
-    sched_wait_until(function() return running <= 0 end,
-                     cfg_int('PREFETCH_TIMEOUT_MS', 600000))
-    cfg_log_info('prefetch: %d cached, %d fetched, %d failed (%s, %d worker(s))',
-        out.cached, out.fetched, #out.failed, source, workers)
+    -- Let the last bounded network calls finish. Returning early here would
+    -- leave the failure list changing while the scanner reads stale bars.
+    sched_wait_until(function() return running <= 0 end)
+    if worker_error then error(worker_error) end
+    deadline = util_now_ms() + timeout
+    if #retry > 0 then
+        cfg_log_warn('prefetch: %d TDX misses, retrying on Eastmoney', #retry)
+    end
+    for i, item in ipairs(retry) do
+        if i % 200 == 0 then sched_sleep(1) end
+        local got, _, err
+        if util_now_ms() >= deadline then
+            err = '预取超时'
+        else
+            got, _, err = quote_refresh(item.code, {
+                source = 'em', full = opts.force, max_days = opts.max_days,
+                deadline = deadline, fallback = false,
+            })
+        end
+        complete(item.code, got, not got and
+            string.format('通达信 %s；东方财富 %s', item.error, err) or nil)
+    end
+    cfg_log_info('prefetch: %d cached, %d fetched, %d failed (%s, %d worker(s), %d recovered)',
+        out.cached, out.fetched, #out.failed, source, workers, out.recovered)
     return out
 end
 
