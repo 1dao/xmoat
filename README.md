@@ -304,6 +304,12 @@ bin/xnet.exe cli.lua ask 600519 系列酒毛利率为什么低这么多
 自选股发布年报时会自动生成一次解读并随提醒推送（`INSIGHT_ON_ANNUAL_REPORT=0` 关闭）。
 规则和数字核对方式见 [docs/METRICS.md](docs/METRICS.md#大模型解读)。
 
+### 盘中持仓提醒（可选）
+
+默认关闭。将 `INTRADAY_INTERVAL_SEC=60` 写入 `xmoat.local.cfg` 并重启 HTTP 服务，可每分钟检查登记了持仓的股票。最短间隔 30 秒，由已有调度器驱动。需提前刷新日线，默认使用最近 21 个有完整数据的交易日。
+
+交易时段内可用 `bin/xnet.exe cli.lua call stock.intraday_check code=600519` 只读查看，不会写入提醒或推送。通达信行情不可用时回退东方财富分时。没有当日有效成交、行情过期或历史不足时跳过，不能据此判断没有风险。自动提醒按股票、北京时间交易日和规则去重。规则及限制见 [指标说明](docs/METRICS.md#盘中持仓信号)。
+
 ### 新闻风险线索（可选）
 
 在 `xmoat.local.cfg` 配置 [Tavily Search](https://docs.tavily.com/documentation/api-reference/endpoint/search)：

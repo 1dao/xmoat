@@ -270,6 +270,27 @@ local function install_alerts()
     })
 end
 
+local function install_intraday()
+    api_define({
+        name = 'stock.intraday_check', method = 'GET', path = '/api/v1/stocks/:code/intraday/check',
+        summary = '只读检查盘中走弱、冲高回落和急涨滞涨信号，不记录或推送',
+        params = {
+            code = code_param(),
+            amp_days = { type = 'integer', doc = '计算日均振幅的交易日窗口，默认 21' },
+        },
+        handler = function(p)
+            local code, err = security_code(p.code)
+            if not code then return nil, 'bad_request', err end
+            local amp_days = p.amp_days or 21
+            if amp_days < 5 or amp_days > 250 then
+                return nil, 'bad_request', 'amp_days 应在 5 到 250 之间'
+            end
+
+            return intraday_check(code, amp_days)
+        end,
+    })
+end
+
 local function install_insight()
     api_define({
         name = 'llm.status', method = 'GET', path = '/api/v1/llm',
@@ -1173,5 +1194,6 @@ function g_exports.commands_install()
     install_watchlist()
     install_stock()
     install_alerts()
+    install_intraday()
     install_insight()
 end

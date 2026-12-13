@@ -3,7 +3,7 @@
 -- Exports: tdx_frame, tdx_take_frame, tdx_price_at, tdx_volume, tdx_date,
 --          tdx_parse_bars, tdx_parse_xdxr, tdx_market_of, tdx_servers,
 --          tdx_acquire, tdx_release, tdx_with, tdx_bars, tdx_xdxr,
---          tdx_status, tdx_shutdown, __tdx_set_transport
+--          tdx_status, tdx_shutdown, __tdx_set_transport, tdx_parse_snapshot, tdx_intraday
 --
 -- WHY THIS EXISTS. Eastmoney serves one stock's daily history as half a
 -- megabyte of JSON over a fresh HTTPS connection, and starts dropping
@@ -100,6 +100,7 @@ end
 -- reference implementation, which transcribed it from the client's assembly;
 -- it is checked against a recorded response in test/unit.lua.
 function g_exports.tdx_volume(ivol)
+    if ivol == 0 then return 0 end
     local logpoint = ivol >> 24
     local hleax = (ivol >> 16) & 0xff
     local lheax = (ivol >> 8) & 0xff
@@ -138,7 +139,7 @@ end
 -- of 手 (checked against Eastmoney's: 2,042,300 here is its 204,230,027).
 -- `index` says which layout to read; reading one as the other misaligns every
 -- row after the first.
-function g_exports.tdx_parse_bars(body, index)
+function g_exports.tdx_parse_bars(body, index, minute)
     if type(body) ~= 'string' or #body < 2 then return nil, 'empty response' end
     local count = string.unpack('<I2', body)
     local pos, rows, base = 3, {}, 0
@@ -146,7 +147,15 @@ function g_exports.tdx_parse_bars(body, index)
     for _ = 1, count do
         if pos + 3 > #body then return nil, 'truncated response' end
         local daynum = string.unpack('<I4', body, pos); pos = pos + 4
-        local date = tdx_date(daynum)
+        local date, hm
+        if minute then
+            local packed, minutes = daynum & 0xffff, daynum >> 16
+            date = tdx_date(((packed >> 11) + 2004) * 10000 + (packed & 2047))
+            if minutes >= 1440 then return nil, 'invalid minute' end
+            hm = string.format('%02d:%02d', minutes // 60, minutes % 60)
+        else
+            date = tdx_date(daynum)
+        end
         local o, c, hi, lo
         o, pos = tdx_price_at(body, pos)
         c, pos = tdx_price_at(body, pos)
@@ -160,7 +169,7 @@ function g_exports.tdx_parse_bars(body, index)
         pos = pos + tail
         local open_abs = o + base
         rows[#rows + 1] = {
-            date = date,
+            date = date, hm = hm,
             open = open_abs / 1000, close = (open_abs + c) / 1000,
             high = (open_abs + hi) / 1000, low = (open_abs + lo) / 1000,
             volume = tdx_volume(vol_raw) * (index and 100 or 1),   -- 手
@@ -339,7 +348,14 @@ end
 -- One request on a session, or to the test transport when there is one.
 local function request(s, req, pkg, want_msg)
     if transport then return transport(req) end
-    return raw_call(s, pkg, want_msg)
+    local body, err = raw_call(s, pkg, want_msg)
+    -- A delayed reply for a timed-out request can otherwise match the next
+    -- stock's minute bars (same command, no code in the response).
+    if not body and not s.closed then
+        s.closed = err or 'invalid reply'
+        s.conn:close('request failed')
+    end
+    return body, err
 end
 
 -- COROUTINE-ONLY. Run `fn(session)` on a pooled connection, releasing it
@@ -432,4 +448,44 @@ function g_exports.tdx_shutdown()
         if s.conn and not s.conn:is_closed() then s.conn:close('shutdown') end
     end
     pool = {}
+end
+
+-- A-share snapshot prices are cents and differences from the current price,
+-- unlike the thousandths and running base used by the bar protocol.
+function g_exports.tdx_parse_snapshot(body, market, code)
+    if type(body) ~= 'string' or #body < 26 then return nil, 'short snapshot' end
+    local count, m, symbol, _, pos = string.unpack('<I2Bc6I2', body, 3)
+    if count ~= 1 or m ~= market or symbol ~= code then return nil, 'wrong snapshot security' end
+    local v = {}
+    for i = 1, 9 do
+        v[i], pos = tdx_price_at(body, pos)
+        if not v[i] then return nil, 'short price' end
+    end
+    if pos + 3 > #body or v[8] <= 0 then return nil, 'no trades' end
+    local amount = tdx_volume(string.unpack('<I4', body, pos))
+    return { code = code, source = 'tdx', price = v[1] / 100,
+        pre_close = (v[1]+v[2])/100, open = (v[1]+v[3])/100,
+        high = (v[1]+v[4])/100, low = (v[1]+v[5])/100,
+        volume = v[8], amount = amount, avg_price = amount / (100 * v[8]) }
+end
+
+-- The snapshot alone cannot tell a holiday from a live trading day.
+function g_exports.tdx_intraday(code)
+    local market = tdx_market_of(code)
+    return tdx_with(function(s)
+        local payload = string.pack('<I2I4I2I2Bc6', 5, 0, 0, 1, market, code)
+        local body, err = request(s, { msg = 'snapshot', market = market, code = code },
+            tdx_frame(0x053e, payload, 0x02006320), 0x053e)
+        if not body then return nil, err end
+        local q, why = tdx_parse_snapshot(body, market, code)
+        if not q then return nil, why end
+        local data = string.pack('<I2c6I2I2I2I2I4I4I2', market, code, 8, 1, 0, 65, 0, 0, 0)
+        local raw, failure = request(s, { msg = 'minutes', code = code, market = market },
+            tdx_frame(MSG_BARS, data, MAGIC_BARS), MSG_BARS)
+        if not raw then return nil, failure end
+        local rows, problem = tdx_parse_bars(raw, false, true)
+        if not rows then return nil, problem end
+        q.minutes = rows
+        return q
+    end)
 end

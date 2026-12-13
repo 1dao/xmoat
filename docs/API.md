@@ -61,6 +61,7 @@
 | `stock.refresh` | `POST /api/v1/stocks/:code/refresh` | — | `Analysis`（先抓取再分析） |
 | `stock.valuation` | `GET /api/v1/stocks/:code/valuation` | `metric?`，`years?`，`max_points?` | `ValuationSeries` |
 | `stock.reports` | `GET /api/v1/stocks/:code/reports` | `period_type?`，`limit?` | 定期报告主要指标（原始口径） |
+| `stock.intraday_check` | `GET /api/v1/stocks/:code/intraday/check` | `amp_days?`（5–250，默认 21） | `IntradayCheck`，只读，不推送 |
 | `quote.get` | `GET /api/v1/stocks/:code/quotes` | `days?`（默认 250），`offline?` | `Quotes`；本地缓存够新就直接返回 |
 | `quote.refresh` | `POST /api/v1/stocks/:code/quotes/refresh` | `full?` | `Quotes`（不含 rows）；已有缓存时只抓最后一天之后的部分 |
 | `backtest.run` | `GET /api/v1/stocks/:code/backtest` | `signal?`，`percentile?`，`take_profit?`，`stop_loss?`，`horizon?`，`cooldown?`，`offline?` | `Backtest`：方向胜率、止盈止损命中率，以及同窗口的基准 |
@@ -611,8 +612,9 @@ type Alert = {
   id: string,                               // 由股票和变化内容决定，同一变化只记一次
   seq: number,                              // 单调递增，用于 after_seq 轮询
   code: string, name: string,
-  kind: 'report' | 'dividend' | 'band' | 'percentile' | 'check' | 'level' | 'trend' | 'commodity',
-  // level 与 trend 只对登记了持仓的股票产生
+  kind: 'report' | 'dividend' | 'band' | 'percentile' | 'check' | 'level' | 'trend' | 'commodity' | 'intraday_t',
+  // level、trend 和 intraday_t 只对登记了持仓的股票产生
+  rule?: string, // intraday_t 的触发规则
   // commodity 的 code 是监控项的 id（如 'em.113.aum'），不是股票代码；
   // 它另有 dir: 'up' | 'down'、price、date
   title: string, detail: string,
@@ -788,6 +790,24 @@ type Insight = {
   raw?: string, parse_error?: string,
   news?: NewsEvidence,  // 旧解读无此字段；新解读保留当次检索快照
   unverified: string[],
+}
+```
+
+### IntradayCheck
+
+仅在北京时间交易时段读取。非交易时段返回 `unavailable`，缺少日线缓存返回 `not_fetched`，报价过期、无效或振幅样本不足返回 `upstream`。百分数以 5 表示 5%。定时监控与只读查询共用[计算规则](METRICS.md#盘中持仓信号)。
+
+```ts
+type IntradayCheck = {
+  code: string, date: string, updated_at: string, // 成交分钟，带 +08:00
+  source: 'tdx' | 'em_trends',
+  price: number, pre_close: number, open: number, high: number, low: number, avg_price: number,
+  change_pct: number, avg_amp: number, weak_thresh: number, pullback_thresh: number,
+  triggered: boolean,
+  signals: {
+    rule: 'weak_vs_prev_close' | 'weak_vs_open' | 'intraday_pullback' | 'rapid_rise_stall',
+    value: number, threshold: number, title: string
+  }[]
 }
 ```
 

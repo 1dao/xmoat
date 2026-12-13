@@ -1783,6 +1783,7 @@
     band: { icon: '🎯', label: '你的区间' },
     percentile: { icon: '📊', label: '估值分位' },
     check: { icon: '🔎', label: '检查清单' },
+    intraday_t: { icon: '⏱', label: '盘中' },
     commodity: { icon: '📈', label: '商品' },
   };
   const PUSHED = { true: '已推送', false: '待推送', skipped: '未配置推送', failed: '推送失败' };

@@ -3086,6 +3086,98 @@ local function clean()
     end
 end
 
+local function test_intraday()
+    section('intraday: dated quotes, signal thresholds and position-only records')
+    local code, day = '600888', '2026-12-11'
+    local clock = { date = day, hm = '09:55', iso_wday = 5 }
+    local rows = {}
+    for i = 1, 21 do
+        rows[i] = { date = util_date_add_days(day, i - 22), high = 102.5, low = 97.5, close = 100 }
+    end
+    local q = assert(source_em_parse_intraday({ data = { code = code, preClose = 100,
+        trends = { day .. ' 09:55,100,99.90,100,99.8,42,419790,99.88' } } }, code))
+    eq('latest minute close, not open', q.price, 99.9)
+    eq('volume in lots', q.volume, 42)
+    eq('amount in yuan', q.amount, 419790)
+    eq('yellow line', q.avg_price, 99.88)
+    local r = assert(intraday_judge(q, rows, 21, clock))
+    near('percent units for weak threshold', r.weak_thresh, 0.5, 1e-8)
+    near('percent units for retreat', r.pullback_thresh, 1.25, 1e-8)
+    eq('small dip does not trigger', r.triggered, false)
+    eq('empty signals are an array', util_json_encode(r.signals), '[]')
+    rows[22] = { date = day, high = 200, low = 1, close = 10, open = 20 }
+    q.price, q.low, q.high = 99, 98, 103
+    r = assert(intraday_judge(q, rows, 21, clock))
+    eq('two weak rules and retreat below average', #r.signals, 3)
+    eq('exclude partial daily candle', r.avg_amp, 5)
+    eq('today open from live data', r.open, 100)
+    eq('short history refused', intraday_judge(q, rows, 22, clock), nil)
+    watch_add(code, {})
+    eq('no position, no event', intraday_record(r), 0)
+    assert(watch_update(code, { position = { cost = 100 } }))
+    eq('each rule has its own event', intraday_record(r), 3)
+    eq('rerun is idempotent', intraday_record(r), 0)
+    watch_remove(code)
+    clock.hm = '10:00'
+    eq('stale quote refused', intraday_judge(q, rows, 21, clock), nil)
+    for _, hm in ipairs({'09:00','11:45','15:10'}) do
+        clock.hm, q.minutes[1].hm = hm, hm
+        eq('outside session ' .. hm, intraday_judge(q, rows, 21, clock), nil)
+    end
+    clock.hm, q.minutes[1].hm, clock.iso_wday = '09:55', '09:55', 7
+    eq('weekend refused', intraday_judge(q, rows, 21, clock), nil)
+    clock.iso_wday, q.minutes[1].date = 5, '2026-12-10'
+    eq('previous session refused', intraday_judge(q, rows, 21, clock), nil)
+    q.minutes[1].date = day
+    q.price, q.high, q.avg_price = 108, 109, 104
+    eq('rise alone is insufficient', intraday_judge(q, rows, 21, clock).triggered, false)
+    q.minutes[1].high = 109
+    for i = 5, 30 do
+        table.insert(q.minutes, {date=day, hm=string.format('10:%02d',i), high=108, volume=5})
+    end
+    clock.hm = '10:30'
+    eq('confirmed stall', intraday_judge(q, rows, 21, clock).signals[1].rule, 'rapid_rise_stall')
+    q.minutes[8].high, q.high = 110, 110
+    eq('new high cancels stall', intraday_judge(q, rows, 21, clock).triggered, false)
+
+    -- One snapshot in cents: price 10, previous 9.99, open 10.01,
+    -- high 10.02, low 9.98. Distinct signed deltas catch field swaps.
+    local body = string.pack('<I2I2Bc6I2', 0, 1, 1, code, 0)
+        .. string.char(0xa8,15,65,1,2,66,0,0,10,1) .. string.pack('<f', 10000)
+    local snap = assert(tdx_parse_snapshot(body, 1, code))
+    eq('TDX cent price', snap.price, 10)
+    eq('TDX previous close delta', snap.pre_close, 9.99)
+    eq('TDX open delta', snap.open, 10.01)
+    eq('TDX high delta', snap.high, 10.02)
+    eq('TDX low delta', snap.low, 9.98)
+    eq('TDX mismatched security refused', tdx_parse_snapshot(body, 1, '600519'), nil)
+    eq('TDX empty snapshot refused', tdx_parse_snapshot(body:sub(1,4), 1, code), nil)
+    local minute = string.pack('<I2I2I2',1,22*2048+1211,595) ..
+        string.char(0x90,0x9c,1,0,0,0) .. string.pack('<ff',10,10000)
+    __tdx_set_transport(function(req)
+        if req.msg == 'snapshot' then return body end
+        if req.msg == 'minutes' then return minute end
+    end)
+    local live = assert(tdx_intraday(code))
+    __tdx_set_transport(nil)
+    eq('TDX minute day', live.minutes[1].date, day)
+    eq('TDX minute time', live.minutes[1].hm, '09:55')
+    near('TDX average price', live.avg_price, 10, 0.01)
+    eq('zero TDX volume is not a trade', tdx_volume(0), 0)
+    __tdx_set_transport(function() return nil, 'empty response' end)
+    __net_set_transport(function(url)
+        check('single-day trends request', url:find('/trends2/get?ndays=1&secid=1.600888',1,true))
+        return { status = 200, body = util_json_encode({ data = { code = code, preClose = 100,
+            trends = { day .. ' 10:30,100,101,102,99,10,100000,100' } } }) }
+    end)
+    local fallback = assert(intraday_quote(code, function() return clock end))
+    eq('empty TDX snapshot falls back to dated Eastmoney trade', fallback.price, 101)
+    clock.hm = '10:33'
+    eq('stale fallback quote refused', intraday_quote(code, function() return clock end), nil)
+    __net_set_transport(nil)
+    __tdx_set_transport(nil)
+end
+
 local function run_all()
     test_modules()
     test_json()
@@ -3123,6 +3215,7 @@ local function run_all()
     test_backtest()
     test_breakout()
     test_subnew()
+    test_intraday()
     test_groups()
 end
 

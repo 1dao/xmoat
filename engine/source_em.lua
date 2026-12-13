@@ -793,3 +793,48 @@ function g_exports.source_em_fetch_board_members(board, max_pages)
     if #rows == 0 then return nil, tostring(last or 'empty board') end
     return { board = board, count = total or #rows, rows = rows, host = host }
 end
+
+-- trends2: timestamp, open, close, high, low, lots, yuan, cumulative average.
+-- Keep empty columns in place. A snapshot without a dated trade is insufficient.
+function g_exports.source_em_parse_intraday(doc, code)
+    local d = type(doc) == 'table' and doc.data
+    if type(d) ~= 'table' or d.code ~= code or type(d.trends) ~= 'table' then
+        return nil, '分时行情证券不匹配或无数据'
+    end
+    local q = { code = code, source = 'em_trends', pre_close = tonumber(d.preClose),
+                minutes = {}, volume = 0, amount = 0 }
+    for _, line in ipairs(d.trends) do
+        if type(line) ~= 'string' then return nil, '无效分时行' end
+        local p = fields(line)
+        local date, hm = p[1]:match('^(%d%d%d%d%-%d%d%-%d%d) (%d%d:%d%d)')
+        local open, price, high, low = tonumber(p[2]), tonumber(p[3]), tonumber(p[4]), tonumber(p[5])
+        local volume, amount = tonumber(p[6]), tonumber(p[7])
+        if not date or not volume or not amount then return nil, '缺少分时时间或成交量额' end
+        if q.minutes[1] and (q.minutes[1].date ~= date or q.minutes[#q.minutes].hm >= hm) then
+            return nil, '分时行情日期或顺序异常'
+        end
+        if volume > 0 then
+            if not (open and price and high and low) then return nil, '缺少分时价格' end
+            q.open, q.price = q.open or open, price
+            q.high, q.low = math.max(q.high or high, high), math.min(q.low or low, low)
+            q.volume, q.amount = q.volume + volume, q.amount + amount
+            q.avg_price = tonumber(p[8])
+            table.insert(q.minutes, { date = date, hm = hm, high = high, volume = volume })
+        end
+    end
+    if not q.avg_price and q.volume > 0 then q.avg_price = q.amount / (100 * q.volume) end
+    return q
+end
+
+function g_exports.source_em_fetch_intraday(code)
+    local sec, err = source_em_security(code)
+    if not sec then return nil, err end
+    local url = 'https://push2.eastmoney.com/api/qt/stock/trends2/get?ndays=1&secid=' ..
+        source_em_secid(sec) .. '&ut=bd1d9ddb04089700cf9c27f6f7426281' ..
+        '&fields1=f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13,f14,f15,f16,f17' ..
+        '&fields2=f51,f52,f53,f54,f55,f56,f57,f58'
+    local doc, why = net_get_json(url, { retries = 0, timeout_ms = 4000,
+        headers = { Referer = 'https://quote.eastmoney.com/' } })
+    if not doc then return nil, why end
+    return source_em_parse_intraday(doc, code)
+end

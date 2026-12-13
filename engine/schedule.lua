@@ -115,6 +115,7 @@ local function tick()
     -- The commodity watch has its own interval; it rides this timer because
     -- there is one ticker per host, armed here on the main state.
     commodity_tick()
+    intraday_tick()
     local conf = config()
     if not conf or alerts_running() then return end
     local clock = schedule_clock(conf.offset)
