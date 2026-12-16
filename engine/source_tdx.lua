@@ -78,14 +78,23 @@ function g_exports.source_tdx_fetch_kline(sec, count, opts)
     -- also assumes; only an index needs telling.
     local market = opts.index and type(sec) == 'table' and MARKET[sec.market] or nil
     if opts.index and not market then return nil, 'index without a market: ' .. code end
-    local raw, err = tdx_bars(code, count or 800, { market = market, index = opts.index })
+    local raw, err
+    if opts.archive then
+        local ok, result = pcall(opts.archive, code, count)
+        if not ok then
+            return nil, (tostring(result):gsub('^.-%.lua:%d+: ', ''))
+        end
+        raw = result
+    else
+        raw, err = tdx_bars(code, count or 800, { market = market, index = opts.index })
+    end
     if not raw then return nil, tostring(err) end
     if #raw == 0 then return { code = code, rows = {} } end
     -- Still through the adjustment, for the daily change it computes.
     if opts.index then return { code = code, rows = source_tdx_adjust(raw, {}) } end
 
     -- Missing adjustments cannot be stored as forward-adjusted bars.
-    local events, xerr = tdx_xdxr(code)
+    local events, xerr = tdx_xdxr(code, opts.archive ~= nil)
     if not events then return nil, '除权数据获取失败：' .. tostring(xerr) end
     return { code = code, rows = source_tdx_adjust(raw, events),
              adjusted = #events > 0 or nil }

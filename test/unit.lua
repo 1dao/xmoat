@@ -1180,6 +1180,86 @@ local function hex_of(str)
     return (str:gsub('.', function(c) return string.format('%02x', c:byte()) end))
 end
 
+local function test_tdx_files()
+    local day = string.pack('<I4I4I4I4I4fI4I4', 20261215, 420,430,410,425,1234,50000000,0xc3640007)
+    local row = tdx_file_days(day,1)[1]
+    near('day overflow shares to lots', row.volume, 50000000.07, 0.001)
+    eq('day price scale',row.close,4.25)
+    check('truncated day refused',not pcall(tdx_file_days,day:sub(2),1))
+    local cod = string.pack('<c32I2c116','600050',1,'')
+    local md = string.rep('\0',512) .. string.pack('<c12ddddc12I8c8dc432','',4.22,4.23,4.17,4.18,'',133151048,'',557960992,'')
+    local wanted = { ['600050']=true }
+    local inc = tdx_file_increment(cod,md,'sh','2026-12-16',wanted)
+    eq('MD1 sequence offset',inc['600050'].close,4.18)
+    eq('MD1 volume in lots',inc['600050'].volume,1331510.48)
+    eq('market collision ignored',next(tdx_file_increment(cod,md,'sz','2026-12-16',wanted)),nil)
+    check('out of range sequence refused',not pcall(tdx_file_increment,cod,md:sub(1,512),'sh','2026-12-16',wanted))
+    eq('no closing archive during trading',calendar_archive_day('2026-12-16T05:30:00Z'),nil)
+    eq('weekend uses Friday',calendar_archive_day('2026-12-20T08:30:00Z'),'2026-12-18')
+    local note = alerts_fetch_problem({ total=4, failed={{code='600050',error='missing'}} })
+    check('partial scan warns with coverage',note.error:find('75.00%（3/4）',1,true))
+
+    -- Build real compressed entries without requiring a local unzip program.
+    local function zip(files)
+        local payload, index, n = '', '', 0
+        for name,raw in pairs(files) do
+            local body = xcompress.deflate(raw)
+            local info = string.pack('<I2I2I2I4I4I4I4I2I2',20,0,8,0,xcompress.crc32(raw),#body,#raw,#name,0)
+            index = index .. string.pack('<I4I2',0x02014b50,20) .. info .. string.pack('<I2I2I2I4I4',0,0,0,0,#payload) .. name
+            payload = payload .. string.pack('<I4',0x04034b50) .. info .. name .. body
+            n = n+1
+        end
+        return payload .. index .. string.pack('<I4I2I2I2I2I4I4I2',0x06054b50,0,0,n,n,#index,#payload,0)
+    end
+    local full = zip({['sh/lday/sh000001.day']=day,['sh\\lday\\sh600050.day']=day})
+    local files = {}
+    for _,ex in ipairs({'sh','sz','bj'}) do
+        files[ex..'261216.cod'],files[ex..'261216.md1'] = cod,md
+    end
+    local dir = util_path_join(store_dir(),'tdx')
+    local base, delta = util_path_join(dir,'hsjday.zip'), util_path_join(dir,'20261216.zip')
+    util_file_remove(base)
+    util_file_remove(delta)
+    assert(util_dir_make(dir))
+    assert(util_file_write_atomic(base..'.part',full:sub(1,12)))
+    assert(util_file_write_atomic(base..'.validator','v1'))
+    local calls = 0
+    __net_set_transport(function(url,opts)
+        calls = calls + 1
+        if url:find('hsjday',1,true) then
+            check('resume only requests missing bytes',opts.headers.Range:find('bytes=12-',1,true))
+            return {status=206,headers={etag='v1',['content-range']='bytes 12-'..(#full-1)..'/'..#full},body=full:sub(13)}
+        end
+        return {status=200,body=zip(files)}
+    end)
+    local archive = assert(tdx_file_prepare({'600050'},'2026-12-16'))
+    local rows = archive('600050',1200)
+    eq('ZIP merge keeps both dates',#rows,2)
+    eq('ZIP merge newest',rows[2].close,4.18)
+    eq('short window is bounded after merging',#archive('600050',1),1)
+    assert(tdx_file_prepare({'600050'},'2026-12-16'))
+    eq('daily files reused',calls,2)
+    __tdx_set_transport(function() return string.rep('\0',9)..string.pack('<I2',1) end)
+    eq('incomplete adjustment cannot be cached',source_tdx_fetch_kline('600050',1200,{archive=archive}),nil)
+    __tdx_set_transport(function(req)
+        eq('archive only asks TCP for adjustments',req.msg,'xdxr')
+        return string.rep('\0',9)..string.pack('<I2c8I4Bffff',1,'',20261216,1,1,0,0,0)
+    end)
+    local doc = assert(quote_refresh('600050',{archive=archive,source='tdx',fallback=false}))
+    near('adjustment spans archive boundary',doc.rows[1].close,4.15,0.0001)
+    eq('latest price stays raw',doc.rows[2].close,4.18)
+    local stale = quote_refresh('600050',{archive=archive,source='tdx',fallback=false,target='2026-12-17'})
+    eq('stale target refused',stale,nil)
+    eq('last good quote survives',quote_load('600050').last_date,'2026-12-16')
+    assert(util_file_write_atomic(delta,'damaged ZIP'))
+    eq('corrupt daily archive refused',tdx_file_prepare({'600050'},'2026-12-16'),nil)
+    check('corrupt daily archive is evicted',not util_file_exists(delta))
+    util_file_remove(base)
+    util_file_remove(delta)
+    __tdx_set_transport(empty_tdx)
+    __net_set_transport(nil)
+end
+
 local function test_tdx()
     section('通达信 protocol')
     -- The request frame, byte for byte against the reference implementation's
@@ -3323,6 +3403,7 @@ local function run_all()
     test_insurer()
     test_broker()
     test_market()
+    test_tdx_files()
     test_tdx()
     test_quote()
     test_calendar()

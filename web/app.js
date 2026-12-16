@@ -1434,7 +1434,8 @@
     if (isNum(f.total)) {
       lines.push(`行情：本地 ${f.cached} 只，新抓 ${f.fetched} 只` +
         (f.recovered ? `，换源成功 ${f.recovered} 只` : '') +
-        (f.failed && f.failed.length ? `，失败 ${f.failed.length} 只` : '') +
+        (isNum(f.coverage_pct) ? `，覆盖 ${fmtNum(f.coverage_pct, 2)}%` : '') +
+        (f.failed && f.failed.length ? `，失败 ${f.failed.length} 只，选股不完整` : '') +
         (isNum(f.ms) ? `，用时 ${fmtNum(f.ms / 1000, 1)} 秒` : '') + '。');
     }
     if (res.skipped && res.skipped.length) {
@@ -1578,7 +1579,8 @@
     if (isNum(f.total)) {
       lines.push(`行情：本地 ${f.cached} 只，新抓 ${f.fetched} 只` +
         (f.recovered ? `，换源成功 ${f.recovered} 只` : '') +
-        (f.failed && f.failed.length ? `，失败 ${f.failed.length} 只` : '') +
+        (isNum(f.coverage_pct) ? `，覆盖 ${fmtNum(f.coverage_pct, 2)}%` : '') +
+        (f.failed && f.failed.length ? `，失败 ${f.failed.length} 只，选股不完整` : '') +
         (isNum(f.ms) ? `，用时 ${fmtNum(f.ms / 1000, 1)} 秒` : '') + '。');
     }
     if (res.skipped && res.skipped.length) {

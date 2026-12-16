@@ -176,6 +176,9 @@ function g_exports.quote_refresh(code, opts)
                 -- TDX serves N bars back from the newest, so an extension asks
                 -- for the gap plus a little: there is no "since this date" form.
                 local want = opts.max_days or cfg_int('QUOTE_MAX_DAYS', 1200)
+                if opts.archive and t.kind == 'stock' then
+                    return source_tdx_fetch_kline(t.sec, want, { archive = opts.archive })
+                end
                 if last then
                     local gap = util_date_diff_days(last, util_today()) or 0
                     want = math.min(want, math.max(20, math.floor(gap * 0.75) + OVERLAP_DAYS))
@@ -188,7 +191,8 @@ function g_exports.quote_refresh(code, opts)
         end
 
         local function attempt(src)
-            local rows = held(src)
+            -- A file batch rebuilds the whole adjusted window from raw prices.
+            local rows = src == 'tdx' and opts.archive and {} or held(src)
             local res, err = fetch(src, rows)
             if not res then return nil, tostring(err) end
             if #res.rows == 0 then return nil, '没有行情数据', true end
@@ -222,6 +226,9 @@ function g_exports.quote_refresh(code, opts)
             return nil, 'upstream', '行情获取失败：' .. err
         end
         local merged, drifted = res.rows, res.drifted
+        if opts.target and merged[#merged].date ~= opts.target then
+            return nil, 'upstream', '行情未更新至 ' .. opts.target
+        end
 
         -- Keep the newest QUOTE_MAX_DAYS. Four years covers a 250-day average,
         -- a chip distribution and a backtest over several cycles; the whole
@@ -310,6 +317,16 @@ function g_exports.quote_prefetch(codes, opts)
     -- A paced market-wide retry can take hours. Bound a stalled source,
     -- not the total duration of a batch that keeps making progress.
     local timeout = cfg_int('PREFETCH_TIMEOUT_MS', 600000)
+    local archive, target
+    local threshold = cfg_int('TDX_FILE_MIN_CODES', 500)
+    if source == 'tdx' and threshold > 0 and #queue >= threshold then
+        target = calendar_archive_day()
+        if target then
+            local why
+            archive, why = tdx_file_prepare(queue, target)
+            if not archive then cfg_log_warn('TDX archive unavailable: %s', why) end
+        end
+    end
     local deadline = util_now_ms() + timeout
     -- Queue TDX misses separately so a slow HTTPS retry cannot occupy
     -- every TDX worker and prevent the remaining stocks from being tried.
@@ -342,6 +359,7 @@ function g_exports.quote_prefetch(codes, opts)
             -- would cost it the turnover (so the chips) and cost the next
             -- check a whole refetch from the source that blocks addresses.
             local fresh = doc and not opts.force and not quote_is_stale(doc)
+                and (not target or doc.last_date == target)
             if fresh then
                 complete(code)
             elseif util_now_ms() >= deadline then
@@ -353,7 +371,7 @@ function g_exports.quote_prefetch(codes, opts)
             else
                 local got, kind, err = quote_refresh(code, {
                     source = source, full = opts.force, max_days = opts.max_days,
-                    deadline = deadline, fallback = source ~= 'tdx',
+                    deadline = deadline, fallback = source ~= 'tdx', archive = archive, target = target,
                 })
                 if source == 'tdx' and not got and (kind == 'upstream' or kind == 'not_found') then
                     retry[#retry + 1] = { code = code, error = err }
@@ -391,12 +409,13 @@ function g_exports.quote_prefetch(codes, opts)
         else
             got, _, err = quote_refresh(item.code, {
                 source = 'em', full = opts.force, max_days = opts.max_days,
-                deadline = deadline, fallback = false,
+                deadline = deadline, fallback = false, target = target,
             })
         end
         complete(item.code, got, not got and
             string.format('通达信 %s；东方财富 %s', item.error, err) or nil)
     end
+    out.coverage_pct = 100 * (out.cached + out.fetched) / out.total
     cfg_log_info('prefetch: %d cached, %d fetched, %d failed (%s, %d worker(s), %d recovered)',
         out.cached, out.fetched, #out.failed, source, workers, out.recovered)
     return out

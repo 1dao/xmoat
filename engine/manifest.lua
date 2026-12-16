@@ -14,6 +14,7 @@ return {
     'engine/net.lua',        -- net_*       outbound HTTP
     'engine/source_em.lua',  -- source_em_* Eastmoney
     'engine/tdx.lua',        -- tdx_*       the 通达信 quote protocol
+    'engine/tdx_file.lua',   -- full and incremental exchange archives
     'engine/source_tdx.lua', -- source_tdx_* 通达信 bars, forward-adjusted here
     'engine/source_dx.lua',  -- source_dx_* DRAMeXchange memory-chip prices
     'engine/fin.lua',        -- fin_*       report series, TTM, statistics

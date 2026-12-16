@@ -65,6 +65,20 @@ local function is_weekend(date)
     return wday == 0 or wday == 6
 end
 
+-- A closing file cannot cover an open session. At weekends the last
+-- Friday is the latest possible publication, even with an empty cache.
+function g_exports.calendar_archive_day(now)
+    now = now or util_now_iso()
+    local minute = minutes_of(now)
+    local local_minute = minute + math.floor(cfg_num('SCHEDULE_UTC_OFFSET', 8) * 60)
+    local day = util_date_add_days(EPOCH, local_minute // 1440)
+    if not is_weekend(day) and minute < calendar_close_at(day) then return nil end
+    while is_weekend(day) or calendar_is_trading_day(day) == false do
+        day = util_date_add_days(day, -1)
+    end
+    return day
+end
+
 function g_exports.calendar_next_weekday(date)
     local d = util_date_add_days(date, 1)
     for _ = 1, 7 do

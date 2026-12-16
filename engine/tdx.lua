@@ -417,7 +417,7 @@ function g_exports.tdx_bars(code, count, opts)
 end
 
 -- COROUTINE-ONLY. The ex-rights records for a code, oldest first.
-function g_exports.tdx_xdxr(code)
+function g_exports.tdx_xdxr(code, strict)
     local market = tdx_market_of(code)
     return tdx_with(function(s)
         -- This command's header carries its own constants; the reference
@@ -427,6 +427,9 @@ function g_exports.tdx_xdxr(code)
         local body, err = request(s, { msg = 'xdxr', market = market, code = code },
                                   pkg, MSG_XDXR)
         if not body then return nil, err end
+        if strict and (#body < 11 or #body < 11 + 29 * string.unpack('<I2', body, 10)) then
+            return nil, 'incomplete ex-rights records'
+        end
         return tdx_parse_xdxr(body)
     end)
 end
