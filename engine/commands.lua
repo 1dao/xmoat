@@ -272,6 +272,22 @@ end
 
 local function install_intraday()
     api_define({
+        name = 'stock.snapshot', method = 'GET', path = '/api/v1/stocks/:code/snapshot',
+        summary = '查询最新行情快照，含报价时间，非交易时段也可用',
+        params = {
+            code = code_param(),
+            source = { type = 'string', enum = { 'sina', 'tencent' }, doc = '默认先新浪，失败后腾讯' },
+        },
+        handler = function(p)
+            local code, err = security_code(p.code)
+            if not code then return nil, 'bad_request', err end
+            local q, why = snapshot_fetch(code, p.source or 'sina')
+            if not q and not p.source then q, why = snapshot_fetch(code, 'tencent') end
+            if not q then return nil, 'upstream', why end
+            return q
+        end,
+    })
+    api_define({
         name = 'stock.intraday_check', method = 'GET', path = '/api/v1/stocks/:code/intraday/check',
         summary = '只读检查盘中走弱、冲高回落和急涨滞涨信号，不记录或推送',
         params = {

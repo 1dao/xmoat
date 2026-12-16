@@ -3363,6 +3363,9 @@ local function test_intraday()
     eq('zero TDX volume is not a trade', tdx_volume(0), 0)
     __tdx_set_transport(function() return nil, 'empty response' end)
     __net_set_transport(function(url)
+        if url:find('sinajs.cn',1,true) or url:find('gtimg.cn',1,true) then
+            return { status = 200, body = '' }
+        end
         check('single-day trends request', url:find('/trends2/get?ndays=1&secid=1.600888',1,true))
         return { status = 200, body = util_json_encode({ data = { code = code, preClose = 100,
             trends = { day .. ' 10:30,100,101,102,99,10,100000,100' } } }) }
@@ -3371,6 +3374,44 @@ local function test_intraday()
     eq('empty TDX snapshot falls back to dated Eastmoney trade', fallback.price, 101)
     clock.hm = '10:33'
     eq('stale fallback quote refused', intraday_quote(code, function() return clock end), nil)
+    local sina = 'var hq_str_sh600888="Sample,100,100,99,102,98,0,0,1000,100000,'
+        .. string.rep(',',20) .. day .. ',10:32:40,00";'
+    local tx = 'v_sh600888="1~Sample~600888~108~100~101~10~' .. string.rep('~',23)
+        .. '20261211103300~8~8~109~100~108/10/106000";'
+    local snapshot = assert(snapshot_parse('sina',code,sina))
+    eq('Sina shares converted to lots',snapshot.volume,10)
+    eq('Sina timestamp preserved',snapshot.updated_at,day..'T10:32:40+08:00')
+    eq('snapshot refuses wrong market',snapshot_parse('sina',code,sina:gsub('sh600888','sz600888')),nil)
+    eq('snapshot refuses empty quote',snapshot_parse('sina',code,'var hq_str_sh600888="";'),nil)
+    eq('Tencent lot volume',assert(snapshot_parse('tencent',code,tx)).volume,10)
+    eq('Tencent share volume',assert(snapshot_parse('tencent',code,tx:gsub('~10~','~1000~'))).volume,10)
+    eq('impossible average rejected',snapshot_parse('tencent',code,tx:gsub('/106000','/500')),nil)
+    eq('invalid timestamp rejected',snapshot_parse('tencent',code,tx:gsub('103300','106100')),nil)
+    local calls = 0
+    __net_set_transport(function(url,opts)
+        if url:find('sinajs.cn',1,true) then
+            check('Sina referer set',opts.headers.Referer ~= nil)
+            return {status=200,body=sina}
+        end
+        if url:find('gtimg.cn',1,true) then
+            calls = calls+1
+            return {status=200,body=tx}
+        end
+        return {status=503,body=''}
+    end)
+    local function now() return clock end
+    local live_sina = assert(intraday_quote(code, now))
+    eq('Sina after both minute feeds fail',live_sina.source,'sina')
+    eq('Tencent unnecessary',calls,0)
+    check('snapshot can detect pullback',assert(intraday_judge(live_sina,rows,21,clock)).triggered)
+    clock.hm = '10:35'
+    local live_tx = assert(intraday_quote(code,now))
+    eq('stale Sina falls through to Tencent',live_tx.source,'tencent')
+    eq('snapshot cannot establish a stall',assert(intraday_judge(live_tx,rows,21,clock)).triggered,false)
+    clock.hm = '10:36'
+    eq('stale Tencent rejected',intraday_quote(code,now),nil)
+    local direct = api_call('stock.snapshot',{code=code,source='tencent'})
+    eq('explicit snapshot source',direct.data and direct.data.source,'tencent')
     __net_set_transport(nil)
     __tdx_set_transport(empty_tdx)
 end

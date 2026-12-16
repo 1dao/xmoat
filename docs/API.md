@@ -61,6 +61,7 @@
 | `stock.refresh` | `POST /api/v1/stocks/:code/refresh` | — | `Analysis`（先抓取再分析） |
 | `stock.valuation` | `GET /api/v1/stocks/:code/valuation` | `metric?`，`years?`，`max_points?` | `ValuationSeries` |
 | `stock.reports` | `GET /api/v1/stocks/:code/reports` | `period_type?`，`limit?` | 定期报告主要指标（原始口径） |
+| `stock.snapshot` | `GET /api/v1/stocks/:code/snapshot` | `source?`（`sina` 或 `tencent`） | `StockSnapshot`，只读，默认新浪失败后尝试腾讯 |
 | `stock.intraday_check` | `GET /api/v1/stocks/:code/intraday/check` | `amp_days?`（5–250，默认 21） | `IntradayCheck`，只读，不推送 |
 | `quote.get` | `GET /api/v1/stocks/:code/quotes` | `days?`（默认 250），`offline?` | `Quotes`；本地缓存够新就直接返回 |
 | `quote.refresh` | `POST /api/v1/stocks/:code/quotes/refresh` | `full?` | `Quotes`（不含 rows）；已有缓存时只抓最后一天之后的部分 |
@@ -810,16 +811,29 @@ type Insight = {
 }
 ```
 
+### StockSnapshot
+
+可在收盘后查询。返回供应商最近一次报价，调用方应检查时间。指定来源时只请求该来源。无有效成交时返回 `upstream`。不会写入日线缓存。
+
+```ts
+type StockSnapshot = {
+  code: string, name?: string, source: 'sina' | 'tencent', // 旧运行时无法转换 GBK 时省略名称
+  date: string, updated_at: string, // 数据源报价时间，带 +08:00
+  price: number, pre_close: number, open: number, high: number, low: number,
+  avg_price: number, volume: number, amount: number, change_pct: number // 元、手、元、百分数
+}
+```
+
 ### IntradayCheck
 
-持仓定时检查在通达信和东方财富都没有有效分时行情时记录 `intraday_data`，每只股票每个北京时间日期最多一次。只读查询不记录或推送。
+持仓定时检查在通达信、东方财富、新浪和腾讯都没有有效行情时记录 `intraday_data`，每只股票每个北京时间日期最多一次。只读查询不记录或推送。
 
 仅在北京时间交易时段读取。非交易时段返回 `unavailable`，缺少日线缓存返回 `not_fetched`，报价过期、无效或振幅样本不足返回 `upstream`。百分数以 5 表示 5%。定时监控与只读查询共用[计算规则](METRICS.md#盘中持仓信号)。
 
 ```ts
 type IntradayCheck = {
-  code: string, date: string, updated_at: string, // 成交分钟，带 +08:00
-  source: 'tdx' | 'em_trends',
+  code: string, date: string, updated_at: string, // 成交分钟或快照时间，带 +08:00
+  source: 'tdx' | 'em_trends' | 'sina' | 'tencent',
   price: number, pre_close: number, open: number, high: number, low: number, avg_price: number,
   change_pct: number, avg_amp: number, weak_thresh: number, pullback_thresh: number,
   triggered: boolean,

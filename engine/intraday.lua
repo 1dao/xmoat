@@ -17,6 +17,12 @@ local function valid(q, clock)
     end
     if q.high < math.max(q.price, q.open) or q.low > math.min(q.price, q.open)
         or q.avg_price > q.high + 0.02 or q.avg_price < q.low - 0.02 then return false end
+    if q.source == 'sina' or q.source == 'tencent' then
+        if q.date ~= clock.date then return false end
+        local hm = q.updated_at:sub(12,16)
+        local age = minutes(clock.hm) - minutes(hm)
+        return session({hm=hm, iso_wday=clock.iso_wday}) and age >= 0 and age <= 2
+    end
     local last
     for _, bar in ipairs(q.minutes or {}) do
         if bar.date == clock.date and bar.volume > 0 then last = bar end
@@ -31,7 +37,7 @@ end
 
 -- Only a complete 10:05-10:30 window can confirm failure to set a new high.
 local function stalled(q, clock)
-    if clock.hm < '10:30' or clock.hm > '11:30' then return false end
+    if not q.minutes or clock.hm < '10:30' or clock.hm > '11:30' then return false end
     local before, after, seen = 0, 0, {}
     for _, b in ipairs(q.minutes) do
         if b.date == clock.date and b.volume > 0 then
@@ -87,16 +93,15 @@ end
 -- Check the clock again after each potentially slow network operation.
 function g_exports.intraday_quote(code, clock_fn)
     local now = clock_fn or schedule_clock
-    local q = tdx_intraday(code)
-    local clock = now(8)
-    if not session(clock) then return nil, '非交易时段' end
-    if not valid(q, clock) then
-        q = source_em_fetch_intraday(code)
-        clock = now(8)
+    for _, fetch in ipairs({tdx_intraday, source_em_fetch_intraday,
+        function(c) return snapshot_fetch(c, 'sina') end,
+        function(c) return snapshot_fetch(c, 'tencent') end}) do
+        local q = fetch(code)
+        local clock = now(8)
         if not session(clock) then return nil, '非交易时段' end
-        if not valid(q, clock) then return nil, '通达信和东方财富均无有效分时行情' end
+        if valid(q, clock) then return q end
     end
-    return q
+    return nil, '通达信、东方财富、新浪和腾讯均无有效盘中行情'
 end
 
 function g_exports.intraday_check(code, days)
