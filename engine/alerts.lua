@@ -316,6 +316,9 @@ function g_exports.alerts_run()
         local signals, signals_held = {}, nil
         if signals_daily() then
             local batch, reported = {}, nil
+            local day = cfg_bool('ROTATION_DAILY', true) and calendar_archive_day()
+            local finish
+            if day then batch.observe, finish = rotation_collect(day) end
             for _, rule in ipairs(signals_rule_ids()) do
                 local sok, sres, _, serr = pcall(signals_run, rule, 'daily', batch)
                 if sok and sres then
@@ -335,6 +338,14 @@ function g_exports.alerts_run()
                     local why = sok and serr or sres
                     cfg_log_warn('built-in rule (%s) failed: %s', rule, tostring(why))
                     problems[#problems + 1] = { kind = 'signals', rule = rule, error = tostring(why) }
+                end
+            end
+            if finish and reported then
+                local ok, event, why = pcall(finish, reported.total)
+                if not ok or why then
+                    problems[#problems + 1] = { kind = 'rotation', error = tostring(why or event) }
+                elseif event then
+                    alerts_record({ event })
                 end
             end
         end

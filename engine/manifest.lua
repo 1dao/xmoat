@@ -33,6 +33,7 @@ return {
     'engine/notify.lua',     -- notify_*    push channels
     'engine/wxcrypt.lua',    -- wxcrypt_*   WeCom's callback envelope
     'engine/llm.lua',        -- llm_*       one chat call: Claude or OpenAI-compatible
+    'engine/rotation.lua',   -- rotation_*  industry turnover at the close
     'engine/alerts.lua',     -- alerts_*    the alert log, pushing, the check
     'engine/watch.lua',      -- watch_*     the watchlist
     'engine/stock.lua',      -- stock_*     refresh and read one stock

@@ -484,6 +484,7 @@ local function clip(s, max)
 end
 
 local PROBLEM = { prices = '日线', refresh = '刷新失败', index = '指数日线', review = '复盘没有生成',
+                  rotation = '板块放量检查',
                   signals = '内置规则没有运行', scan_prices = '选股日线', commodity = '商品行情' }
 
 -- What a check could not fetch, as a few lines for the push. A check that
@@ -777,7 +778,7 @@ local function group_events(events, max)
             -- A commodity's code is xmoat's own id ('em.113.aum'), which
             -- tells a reader nothing; it is named as a commodity instead.
             g = { code = e.code, name = e.name, items = {},
-                  tag = e.kind == 'commodity' and '商品' or e.code }
+                  tag = e.kind == 'commodity' and '商品' or e.kind == 'rotation' and '板块' or e.code }
             by_code[e.code] = g
             groups[#groups + 1] = g
         end

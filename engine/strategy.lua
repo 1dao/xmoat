@@ -53,6 +53,17 @@ function g_exports.strategy_prepare(list, opts)
         if doc and type(doc.rows) == 'table' and #doc.rows > 0 then return doc.rows, doc end
         return nil, doc and '缓存为空' or '没有行情缓存'
     end
+    -- A daily batch can observe the first pass without loading every file again.
+    if batch and batch.observe then
+        local observe, items = batch.observe, {}
+        batch.observe = nil
+        for _, item in ipairs(list) do items[item.code] = item end
+        return res, function(code)
+            local bars, info = bars_for(code)
+            observe(items[code], bars)
+            return bars, info
+        end
+    end
     return res, bars_for
 end
 

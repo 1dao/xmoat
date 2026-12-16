@@ -1,0 +1,98 @@
+-- A three-session return needs four closes. Keep only the tail while the
+-- stock rules read the market, never a second copy of the full histories.
+local function rising(v)
+    return v[1] > 0 and v[1] < v[2] and v[2] < v[3]
+end
+
+local function median(values)
+    table.sort(values)
+    local n = #values
+    return (values[(n + 1) // 2] + values[n // 2 + 1]) / 2
+end
+
+local function hit(name, group, market)
+    local v, r = group.amount, group.returns
+    if #r < 10 or #r < group.total * 0.95 or not rising(v) then return end
+    local change = median(r)
+    -- A rising numerator and falling positive denominator also imply a
+    -- rising share. Check both intervals, not just the two endpoints.
+    local a = math.abs(change) <= 1 + 1e-9
+    local b = math.abs(change) <= 2 + 1e-9 and market[1] > market[2] and market[2] > market[3]
+    if not (a or b) then return end
+    return { industry = name, rule = a and (b and 'A+B' or 'A') or 'B',
+             change_pct = change, amount_pct = (v[3] / v[1] - 1) * 100, stocks = #r }
+end
+
+function g_exports.rotation_collect(day)
+    local stocks, votes, window, best = {}, {}, nil, 0
+    local function observe(item, bars)
+        local tail = { industry = item.industry }
+        stocks[#stocks + 1] = tail
+        if not bars then return end
+        for i = math.max(1, #bars - 3), #bars do
+            local row = bars[i]
+            if row.date and (util_num(row.amount) or 0) > 0 and (util_num(row.close) or 0) > 0 then
+                tail[row.date] = row
+            end
+        end
+        -- A suspension must not shift one stock's comparison dates. A
+        -- majority window also works when no index was fetched for review.
+        local n = #bars
+        if n >= 4 and bars[n].date == day then
+            local dates = { bars[n-3].date, bars[n-2].date, bars[n-1].date, day }
+            for i = 1, 4 do if not tail[dates[i]] then return end end
+            local key = table.concat(dates, ',')
+            votes[key] = (votes[key] or 0) + 1
+            if votes[key] > best then best, window = votes[key], dates end
+        end
+    end
+
+    local function finish(total)
+        if total < 10 then return end
+        -- Missing files can mimic market contraction. Suppress a partial
+        -- scan instead of publishing a signal based on a different universe.
+        if #stocks ~= total or best < total * 0.95 then
+            return nil, string.format('%s 同期有效日线 %d/%d，覆盖不足，跳过板块判断', day, best, total)
+        end
+        local market, groups = {0, 0, 0}, {}
+        for _, stock in ipairs(stocks) do
+            local name = stock.industry
+            local g
+            if type(name) == 'string' and name ~= '' then
+                g = groups[name] or { amount = {0, 0, 0}, returns = {}, total = 0 }
+                groups[name], g.total = g, g.total + 1
+                local base, last = stock[window[1]], stock[day]
+                if base and last then
+                    g.returns[#g.returns + 1] = (last.close / base.close - 1) * 100
+                end
+            end
+            for i = 1, 3 do
+                local row = stock[window[i+1]]
+                if row then
+                    market[i] = market[i] + row.amount
+                    if g then g.amount[i] = g.amount[i] + row.amount end
+                end
+            end
+        end
+        local hits = {}
+        for name, g in pairs(groups) do
+            local h = hit(name, g, market)
+            if h then hits[#hits + 1] = h end
+        end
+        if #hits == 0 then return end
+        table.sort(hits, function(x, y)
+            if x.amount_pct == y.amount_pct then return x.industry < y.industry end
+            return x.amount_pct > y.amount_pct
+        end)
+        local lines = {}
+        for _, h in ipairs(hits) do
+            lines[#lines + 1] = string.format('%s %s 涨跌%+.2f%% 额%+.1f%%',
+                h.rule, h.industry, h.change_pct, h.amount_pct)
+        end
+        return { id = 'rotation:' .. day, kind = 'rotation', code = 'rotation', name = '资金潜伏',
+                 date = day, hits = hits,
+                 title = string.format('%s 放量横盘 %d 个行业（A 普通 / B 逆势）', day, #hits),
+                 detail = table.concat(lines, '\n') }
+    end
+    return observe, finish
+end

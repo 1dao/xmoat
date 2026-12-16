@@ -628,7 +628,9 @@ type Alert = {
   id: string,                               // 由股票和变化内容决定，同一变化只记一次
   seq: number,                              // 单调递增，用于 after_seq 轮询
   code: string, name: string,
-  kind: 'report' | 'dividend' | 'band' | 'percentile' | 'check' | 'level' | 'trend' | 'commodity' | 'intraday_t' | 'intraday_data',
+  kind: 'report' | 'dividend' | 'band' | 'percentile' | 'check' | 'level' | 'trend' | 'commodity' | 'intraday_t' | 'intraday_data' | 'rotation',
+  // rotation 为收盘后的行业汇总，code='rotation'，date 为信号日。通过无 code 过滤的 alerts.list 获取。
+  hits?: { industry: string, rule: 'A' | 'B' | 'A+B', change_pct: number, amount_pct: number, stocks: number }[],
   // level、trend、intraday_t 和 intraday_data 只对登记了持仓的股票产生
   rule?: string, // intraday_t 的触发规则
   // commodity 的 code 是监控项的 id（如 'em.113.aum'），不是股票代码；

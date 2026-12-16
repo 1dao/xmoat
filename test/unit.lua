@@ -3456,6 +3456,51 @@ local function test_intraday()
     __tdx_set_transport(empty_tdx)
 end
 
+local function test_rotation()
+    local function scan(close, shrinking, stale, count)
+        local observe, finish = rotation_collect('2026-12-14')
+        for i = 1, count or 10 do
+            local rows = {
+                { date = '2026-12-09', close = 100, amount = 80 },
+                { date = '2026-12-10', close = 100, amount = 100 },
+                { date = '2026-12-11', close = 100, amount = 120 },
+                { date = '2026-12-14', close = i == 1 and 150 or close, amount = 150 },
+            }
+            if stale and i == 1 then rows[4] = nil end
+            observe({ industry = '测试行业' }, rows)
+        end
+        observe({ industry = '其他' }, {
+            { date = '2026-12-09', amount = 5000, close = 10 },
+            { date = '2026-12-10', amount = 5000, close = 10 },
+            { date = '2026-12-11', amount = shrinking and 4000 or 6000, close = 10 },
+            { date = '2026-12-14', amount = 3000, close = 10 },
+        })
+        return finish((count or 10) + 1)
+    end
+    eq('rotation A inclusive median', scan(101, false).hits[1].rule, 'A')
+    eq('rotation B inclusive median', scan(98, true).hits[1].rule, 'B')
+    eq('rotation requires both market declines', scan(102, false), nil)
+    eq('rotation rejects excess move', scan(102.1, true), nil)
+    eq('rotation needs ten stocks', scan(100, true, false, 9), nil)
+    local missing, reason = scan(100, true, true)
+    check('rotation reports incomplete coverage', not missing and reason)
+    local event = scan(100, true)
+    eq('rotation merges both rules', event.hits[1].rule, 'A+B')
+    eq('rotation one industry', #event.hits, 1)
+    eq('rotation recorded', alerts_record({event}), 1)
+    eq('rotation same close only once', alerts_record({scan(100, true)}), 0)
+    local body
+    __notify_set_channels({ { kind = 'wecom', name = 'test', conf = { url = 'https://wecom.test/send' } } })
+    __net_set_transport(function(_, opts)
+        body = util_json_decode(opts.body).markdown.content
+        return { status = 200, body = '{"errcode":0}' }
+    end)
+    alerts_flush()
+    check('rotation sent via digest', event.pushed and body and body:find('A+B 测试行业', 1, true), body)
+    __notify_set_channels(nil)
+    __net_set_transport(nil)
+end
+
 local function run_all()
     test_modules()
     test_json()
@@ -3496,6 +3541,7 @@ local function run_all()
     test_subnew()
     test_intraday()
     test_groups()
+    test_rotation()
 end
 
 return {

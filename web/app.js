@@ -1802,6 +1802,7 @@
     intraday_t: { icon: '⏱', label: '盘中' },
     intraday_data: { icon: '⚠', label: '盘中行情' },
     commodity: { icon: '📈', label: '商品' },
+    rotation: { icon: '📊', label: '板块' },
   };
   const PUSHED = { true: '已推送', false: '待推送', skipped: '未配置推送', failed: '推送失败' };
 
@@ -1811,7 +1812,8 @@
     const icon = e.kind === 'check' ? (e.status === 'warn' ? '⚠️' : '✅')
       : e.kind === 'commodity' ? (e.dir === 'down' ? '📉' : '📈') : kind.icon;
     // A commodity's code is xmoat's own id, not a stock: it links to its page.
-    const who = e.kind === 'commodity'
+    const who = e.kind === 'rotation' ? h('span', { class: 'who', text: e.name })
+      : e.kind === 'commodity'
       ? h('a', { class: 'who', href: '#/commodities', text: e.name || e.code })
       : h('a', { class: 'who', href: '#/stock/' + e.code, text: `${e.name || ''} ${e.code}` });
     return h('li', {},
