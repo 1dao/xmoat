@@ -156,8 +156,8 @@ function g_exports.alerts_flush(opts)
         if #pending > 0 then
             msg = {
                 title = string.format('xmoat 提醒（%d 条）', #pending),
-                markdown = report_events_markdown(pending),
-                text = report_events_text(pending),
+                markdown = report_events_markdown(pending, { max = #pending }),
+                text = report_events_text(pending, { max = #pending }),
                 events = pending,
             }
             for _, part in ipairs(tail) do

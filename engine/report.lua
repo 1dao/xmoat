@@ -489,7 +489,7 @@ local PROBLEM = { prices = '日线', refresh = '刷新失败', index = '指数�
 -- What a check could not fetch, as a few lines for the push. A check that
 -- finds nothing and a check that could not look both end with no alerts;
 -- this is what tells them apart. Each reason is clipped: two sources failing
--- can name five servers each, and the message is 2,000 bytes for everything.
+-- can name five servers each, which would crowd out the useful details.
 function g_exports.report_problems_brief(problems)
     if type(problems) ~= 'table' or #problems == 0 then return nil end
     local L = { problems[1].kind == 'scan_prices' and '**选股行情获取异常**' or '**这次检查有数据没取到**' }
@@ -524,11 +524,7 @@ local SIGNAL_LINE = {
 }
 local SIGNAL_TITLE = { breakout = '突破横盘周线', subnew = '次新股，跌破首日开盘价' }
 
--- One rule's new finds, for the push. A day can bring sixty of them and the
--- message is 2,000 bytes, so it lists `max` and counts the rest. The listed
--- ones are the most profitable businesses first: this is a tool for owning
--- companies, and a signal is a question about the price of one that is
--- already worth owning — the rest are on the screen page.
+-- Sort the entire rule before grouping so ranks continue across sections.
 local function rule_signals_brief(rule, items, max)
     local sorted = {}
     for i, s in ipairs(items) do sorted[i] = s end
@@ -543,18 +539,19 @@ local function rule_signals_brief(rule, items, max)
         if tostring(s.signal_date) > newest then newest = tostring(s.signal_date) end
     end
     local line = SIGNAL_LINE[rule] or SIGNAL_LINE.breakout
-    local L = { string.format('**新发现 %d 只**（%s，%s）', #items, SIGNAL_TITLE[rule] or rule,
-        #items > max and string.format('按 ROE 列前 %d', max) or '按 ROE 排') }
-    for i = 1, math.min(max, #sorted) do
-        local s = sorted[i]
+    local L = {}
+    max = math.max(1, max)
+    for i, s in ipairs(sorted) do
+        if (i - 1) % max == 0 then
+            local rank = #items > max and string.format('按 ROE 排第 %d–%d', i, math.min(i + max - 1, #items))
+                or '按 ROE 排'
+            L[#L + 1] = string.format('**新发现 %d 只**（%s，%s）', #items, SIGNAL_TITLE[rule] or rule, rank)
+        end
         -- A find from an earlier day (a check was missed) says which day.
         local day = tostring(s.signal_date) ~= newest
             and string.format('（%s）', tostring(s.signal_date):sub(6)) or ''
         L[#L + 1] = string.format('- %s（%s%s）%s：收盘 %s，%s', s.name or s.code,
             s.code, s.industry and ('，' .. s.industry) or '', day, num(s.signal_close), line(s))
-    end
-    if #items > max then
-        L[#L + 1] = string.format('其余 %d 只见网页「筛选 → 内置规则」。', #items - max)
     end
     return table.concat(L, '\n')
 end

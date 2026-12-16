@@ -266,17 +266,57 @@ local function send_wecom_app(ch, msg)
     return ok, why
 end
 
--- COROUTINE-ONLY. Send one message to every configured channel, one after
--- another. Returns a list of { kind, name, ok, error }.
+-- Keep rows together when possible. A single long row may need several
+-- requests, so cut only before a UTF-8 leading byte.
+local function split_rows(value, limit)
+    local s, parts, first = tostring(value or ''), {}, 1
+    while #s - first + 1 > limit do
+        local last = first + limit - 1
+        local newline = s:sub(first, last):match('^.*()\n')
+        if newline and newline > 1 then
+            last = first + newline - 1
+        else
+            while s:byte(last + 1) >= 0x80 and s:byte(last + 1) < 0xC0 do
+                last = last - 1
+            end
+        end
+        parts[#parts + 1] = s:sub(first, last)
+        first = last + 1
+    end
+    parts[#parts + 1] = s:sub(first)
+    return parts
+end
+
+local function send_channel(ch, msg)
+    local kind = ch.kind
+    local limit = LIMITS[kind] or 4000
+    local md = kind == 'wecom' or kind == 'dingtalk'
+    local texts = not md and split_rows(msg.text, limit) or {}
+    local markdown = (md or kind == 'webhook') and split_rows(msg.markdown, limit) or {}
+    local count = math.max(#texts, #markdown)
+    for i = 1, count do
+        -- Webhook consumers process structured events once per digest.
+        local part = { title = msg.title, text = texts[i] or '', markdown = markdown[i] or '',
+                       events = i == 1 and msg.events or nil }
+        local ok, why
+        if kind == 'wecom_app' then
+            ok, why = send_wecom_app(ch, part)
+        else
+            ok, why = send_once(kind, ch.conf, part)
+        end
+        if not ok then
+            if count > 1 then why = string.format('第 %d/%d 条发送失败：%s', i, count, tostring(why)) end
+            return false, why
+        end
+    end
+    return true
+end
+
+-- One result per channel: only a complete digest counts as delivered.
 function g_exports.notify_send(msg)
     local results = {}
     for _, ch in ipairs(notify_channels()) do
-        local ok, why
-        if ch.kind == 'wecom_app' then
-            ok, why = send_wecom_app(ch, msg)
-        else
-            ok, why = send_once(ch.kind, ch.conf, msg)
-        end
+        local ok, why = send_channel(ch, msg)
         if not ok then cfg_log_warn('push to %s failed: %s', ch.name, tostring(why)) end
         results[#results + 1] = { kind = ch.kind, name = ch.name, ok = ok, error = why }
     end

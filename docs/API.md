@@ -564,8 +564,8 @@ type RunSummary = { at: string, source: 'daily' | 'web' | 'manual', checked: num
                     found: number, added: number, held: number, days: number, regime?: string }
 ```
 
-一条推送把每条规则各自的新发现分段列出（每段最多 `SIGNALS_PUSH_MAX` 只，按 ROE），
-免责声明整条消息只说一次。收盘后的检查按 engine/signals.lua 里 `RULES` 的顺序逐条跑，
+一次推送把每条规则各自的新发现分段列出（每段最多 `SIGNALS_PUSH_MAX` 只，按 ROE），
+免责声明每次推送只说一次。收盘后的检查按 engine/signals.lua 里 `RULES` 的顺序逐条跑，
 一条规则失败只是少一段，其余照跑。
 
 ### Review
@@ -749,6 +749,7 @@ type CommodityRun = {
 ```
 
 推送给 Webhook 渠道的请求体是 `{ source: 'xmoat', title, text, markdown, events: Alert[] }`。
+正文超长时按顺序分次发送，`text` 和 `markdown` 分别拼接，较短的字段发完后传空串。只有首条携带完整的 `events`，后续传空数组。
 
 ### MarketStatus 与 ScreenResult
 

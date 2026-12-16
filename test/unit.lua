@@ -732,6 +732,41 @@ local function test_notify()
     __notify_clear_tokens()
 end
 
+do
+    local sent, fail = {}, false
+    __notify_set_channels({
+        { kind = 'wecom', name = 'bot', conf = { url = 'bot' } },
+        { kind = 'webhook', name = 'hook', conf = { url = 'hook' } },
+    })
+    __net_set_transport(function(url, opts)
+        sent[#sent + 1] = util_json_decode(opts.body)
+        if fail and #sent == 2 then return { status = 500, body = '{}' } end
+        return { status = 200, body = '{"errcode":0}' }
+    end)
+    local msg = { title = 'test', markdown = string.rep('a', 4000), text = 'short', events = {{ code = 'a' }} }
+    notify_send(msg)
+    eq('exact limit sends once per channel', #sent, 2)
+    sent = {}
+    msg.markdown = '第一行\n' .. string.rep('股', 1500)
+    local result = notify_send(msg)
+    eq('row stays whole', sent[1].markdown.content, '第一行\n')
+    eq('long row ends at UTF-8 boundary', #sent[2].markdown.content, 3999)
+    eq('all markdown survives', sent[1].markdown.content .. sent[2].markdown.content ..
+        sent[3].markdown.content, msg.markdown)
+    eq('one result per channel', #result, 2)
+    sent, fail = {}, true
+    result = notify_send(msg)
+    check('failed part stops only that channel', not result[1].ok and result[1].error:find('2/3', 1, true)
+        and result[2].ok and #sent == 3 and sent[3].text == 'short')
+    sent, fail = {}, false
+    msg.text = string.rep('x', 60001)
+    notify_send(msg)
+    eq('webhook continues text', sent[5].text, 'x')
+    eq('webhook sends events once', #sent[4].events + #sent[5].events, 1)
+    __net_set_transport(nil)
+    __notify_set_channels(nil)
+end
+
 -- The callback that the console demands before it will let an address be
 -- declared trusted. The vector is Tencent's own (the WXBizMsgCrypt sample):
 -- their key, their signature, their ciphertext, so a mistake here is ours.
@@ -2065,6 +2100,11 @@ local function test_subnew()
     -- The digest itself, formatted directly: each rule's own wording, one
     -- disclaimer shared by every rule's block rather than one per rule.
     local day = util_today()
+    local ranked = report_signals_brief({
+        { rule = 'breakout', code = '600001', signal_date = day, signal_close = 10, above = 3, roe = 12 },
+        { rule = 'breakout', code = '600002', signal_date = day, signal_close = 10, above = 3, roe = 20 },
+    }, { max = 1 })
+    check('later sections retain lower-ranked signals', ranked:find('600002.-600001'), ranked)
     local mixed = report_signals_brief({
         { rule = 'breakout', code = '600009', name = '甲公司', signal_date = day, signal_close = 10,
           above = 3, roe = 20 },
