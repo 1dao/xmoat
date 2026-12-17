@@ -23,10 +23,30 @@ local function hit(name, group, market)
              change_pct = change, amount_pct = (v[3] / v[1] - 1) * 100, stocks = #r }
 end
 
+local function shortlist(members, field)
+    local list = {}
+    for _, s in ipairs(members) do
+        if s[field] then list[#list + 1] = s end
+    end
+    table.sort(list, function(a, b)
+        if a[field] == b[field] then return a.code < b.code end
+        if field == 'pe_ttm' then return a[field] < b[field] end
+        return a[field] > b[field]
+    end)
+    local result, labels = {}, {}
+    for i = 1, math.min(3, #list) do
+        local s = list[i]
+        result[i] = { code = s.code, name = s.name, [field] = s[field] }
+        local value = string.format(field == 'pe_ttm' and '%.2f倍' or '%+.2f%%', s[field])
+        labels[i] = s.name .. ' ' .. s.code .. ' ' .. value
+    end
+    return util_json_array(result), #labels > 0 and table.concat(labels, '、') or '暂无有效数据'
+end
+
 function g_exports.rotation_collect(day)
     local stocks, votes, window, best = {}, {}, nil, 0
     local function observe(item, bars)
-        local tail = { industry = item.industry }
+        local tail = { industry = item.industry, code = item.code, name = item.name }
         stocks[#stocks + 1] = tail
         if not bars then return end
         for i = math.max(1, #bars - 3), #bars do
@@ -47,7 +67,7 @@ function g_exports.rotation_collect(day)
         end
     end
 
-    local function finish(total)
+    local function finish(total, valuations)
         if total < 10 then return end
         -- Missing files can mimic market contraction. Suppress a partial
         -- scan instead of publishing a signal based on a different universe.
@@ -59,11 +79,16 @@ function g_exports.rotation_collect(day)
             local name = stock.industry
             local g
             if type(name) == 'string' and name ~= '' then
-                g = groups[name] or { amount = {0, 0, 0}, returns = {}, total = 0 }
+                g = groups[name] or { amount = {0, 0, 0}, returns = {}, members = {}, total = 0 }
                 groups[name], g.total = g, g.total + 1
                 local base, last = stock[window[1]], stock[day]
                 if base and last then
-                    g.returns[#g.returns + 1] = (last.close / base.close - 1) * 100
+                    local change = (last.close / base.close - 1) * 100
+                    g.returns[#g.returns + 1] = change
+                    if stock.code then
+                        g.members[#g.members + 1] = { code = stock.code, name = stock.name or stock.code,
+                                                     change_pct = change }
+                    end
                 end
             end
             for i = 1, 3 do
@@ -84,13 +109,26 @@ function g_exports.rotation_collect(day)
             if x.amount_pct == y.amount_pct then return x.industry < y.industry end
             return x.amount_pct > y.amount_pct
         end)
-        local lines = {}
-        for _, h in ipairs(hits) do
-            lines[#lines + 1] = string.format('%s %s 涨跌%+.2f%% 额%+.1f%%',
-                h.rule, h.industry, h.change_pct, h.amount_pct)
+        local rows, pe_date = valuations(day)
+        local lines = { pe_date and ('滚动市盈率截至 ' .. pe_date .. (pe_date ~= day and '（历史快照）' or ''))
+                                  or '滚动市盈率暂不可用' }
+        for rank, h in ipairs(hits) do
+            local members = groups[h.industry].members
+            for _, s in ipairs(members) do
+                local row = rows[s.code]
+                local pe = row and util_num(row.pe_ttm)
+                if pe and pe > 0 then s.pe_ttm = pe end
+            end
+            local gain, low
+            h.gainers, gain = shortlist(members, 'change_pct')
+            h.low_pe, low = shortlist(members, 'pe_ttm')
+            lines[#lines + 1] = string.format('%d. %s %s 涨跌%+.2f%% 额%+.1f%%',
+                rank, h.rule, h.industry, h.change_pct, h.amount_pct)
+            lines[#lines + 1] = '三日涨幅前三：' .. gain
+            lines[#lines + 1] = '低PE前三：' .. low
         end
         return { id = 'rotation:' .. day, kind = 'rotation', code = 'rotation', name = '资金潜伏',
-                 date = day, hits = hits,
+                 date = day, hits = hits, pe_date = pe_date,
                  title = string.format('%s 放量横盘 %d 个行业（A 普通 / B 逆势）', day, #hits),
                  detail = table.concat(lines, '\n') }
     end

@@ -630,7 +630,11 @@ type Alert = {
   code: string, name: string,
   kind: 'report' | 'dividend' | 'band' | 'percentile' | 'check' | 'level' | 'trend' | 'commodity' | 'intraday_t' | 'intraday_data' | 'rotation',
   // rotation 为收盘后的行业汇总，code='rotation'，date 为信号日。通过无 code 过滤的 alerts.list 获取。
-  hits?: { industry: string, rule: 'A' | 'B' | 'A+B', change_pct: number, amount_pct: number, stocks: number }[],
+  pe_date?: string, // rotation 的 PE_TTM 快照日期，可能早于信号日，无法获取时省略
+  hits?: { industry: string, rule: 'A' | 'B' | 'A+B', change_pct: number, amount_pct: number, stocks: number,
+           // 按成交额增幅降序排列行业。旧记录可能没有下列名单，新记录每组 0–3 只。
+           gainers?: { code: string, name: string, change_pct: number }[],
+           low_pe?: { code: string, name: string, pe_ttm: number }[] }[],
   // level、trend、intraday_t 和 intraday_data 只对登记了持仓的股票产生
   rule?: string, // intraday_t 的触发规则
   // commodity 的 code 是监控项的 id（如 'em.113.aum'），不是股票代码；

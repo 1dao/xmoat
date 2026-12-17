@@ -94,6 +94,38 @@ function g_exports.market_status()
     }
 end
 
+local function fetch_valuations(date)
+    local by_code, order = {}, {}
+    local page, pages = 1, 1
+    while page <= pages do
+        local got, err = source_em_fetch_market_valuation(date, page, PAGE_VALUATION)
+        if not got then return nil, 'upstream', '估值快照获取失败：' .. tostring(err) end
+        pages = math.max(1, math.ceil((got.count or 0) / PAGE_VALUATION))
+        for _, r in ipairs(got.rows) do
+            if not by_code[r.code] then order[#order + 1] = r.code end
+            by_code[r.code] = r
+        end
+        page = page + 1
+        if page <= pages then sched_sleep(cfg_int('NET_PACE_MS', 200)) end
+    end
+    if #order == 0 then return nil, 'upstream', '估值快照为空' end
+    return by_code, order
+end
+
+-- Fetching just valuations must not replace the joined screening snapshot.
+function g_exports.market_rotation_pe(day)
+    local date = doc and doc.trade_date
+    if date ~= day then
+        local ok, rows = pcall(fetch_valuations, day)
+        if ok and rows then return rows, day end
+    end
+    local rows = {}
+    date = doc and doc.trade_date
+    if type(date) ~= 'string' or date == '' or date > day then return rows end
+    for _, r in ipairs(doc.rows) do rows[r.code] = r end
+    return rows, date
+end
+
 -- COROUTINE-ONLY. Fetch both tables and join them. Returns the status, or nil
 -- plus (error code, message).
 function g_exports.market_refresh()
@@ -103,27 +135,15 @@ function g_exports.market_refresh()
         local date, derr = source_em_fetch_trade_date()
         if not date then return nil, 'upstream', '无法确定最新交易日：' .. tostring(derr) end
 
-        local by_code, order = {}, {}
-        local page, pages = 1, 1
-        while page <= pages do
-            local got, err = source_em_fetch_market_valuation(date, page, PAGE_VALUATION)
-            if not got then return nil, 'upstream', '估值快照获取失败：' .. tostring(err) end
-            pages = math.max(1, math.ceil((got.count or 0) / PAGE_VALUATION))
-            for _, r in ipairs(got.rows) do
-                if not by_code[r.code] then order[#order + 1] = r.code end
-                by_code[r.code] = r
-            end
-            page = page + 1
-            if page <= pages then sched_sleep(cfg_int('NET_PACE_MS', 200)) end
-        end
-        if #order == 0 then return nil, 'upstream', '估值快照为空' end
+        local by_code, order, err = fetch_valuations(date)
+        if not by_code then return nil, order, err end
 
         -- The annual figures, joined onto whatever the valuation table listed.
         -- A code with no report (a recent listing) keeps its valuation row and
         -- simply fails any screen that asks about profitability.
         local period = market_annual_period(util_today())
         local matched = 0
-        page, pages = 1, 1
+        local page, pages = 1, 1
         while page <= pages do
             sched_sleep(cfg_int('NET_PACE_MS', 200))
             local got, err = source_em_fetch_market_reports(period, page, PAGE_REPORTS)

@@ -341,7 +341,7 @@ td.date, td.nowrap { white-space: nowrap; }
 .alerts .head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .alerts .who { font-weight: 600; }
 .alerts .what { color: var(--ink); }
-.alerts .detail { grid-column: 2 / 4; color: var(--ink-2); font-size: 13px; }
+.alerts .detail { grid-column: 2 / 4; color: var(--ink-2); font-size: 13px; white-space: pre-line; overflow-wrap: anywhere; }
 .alerts .when { color: var(--muted); font-size: 12px; white-space: nowrap; }
 .day-head { margin: 16px 0 4px; color: var(--muted); font-size: 12px; }
 .day-head:first-child { margin-top: 0; }

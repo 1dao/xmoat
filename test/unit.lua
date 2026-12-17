@@ -3457,7 +3457,7 @@ local function test_intraday()
 end
 
 local function test_rotation()
-    local function scan(close, shrinking, stale, count)
+    local function scan(close, shrinking, stale, count, valuations)
         local observe, finish = rotation_collect('2026-12-14')
         for i = 1, count or 10 do
             local rows = {
@@ -3467,7 +3467,7 @@ local function test_rotation()
                 { date = '2026-12-14', close = i == 1 and 150 or close, amount = 150 },
             }
             if stale and i == 1 then rows[4] = nil end
-            observe({ industry = '测试行业' }, rows)
+            observe({ industry = '测试行业', code = string.format('%06d', i), name = '样本' .. i }, rows)
         end
         observe({ industry = '其他' }, {
             { date = '2026-12-09', amount = 5000, close = 10 },
@@ -3475,7 +3475,11 @@ local function test_rotation()
             { date = '2026-12-11', amount = shrinking and 4000 or 6000, close = 10 },
             { date = '2026-12-14', amount = 3000, close = 10 },
         })
-        return finish((count or 10) + 1)
+        return finish((count or 10) + 1, valuations or function()
+            return { ['000001'] = { pe_ttm = 18 }, ['000002'] = { pe_ttm = -1 },
+                     ['000003'] = { pe_ttm = 0 }, ['000004'] = { pe_ttm = 9 },
+                     ['000005'] = { pe_ttm = 9 }, ['000006'] = { pe_ttm = 30 } }, '2026-12-11'
+        end)
     end
     eq('rotation A inclusive median', scan(101, false).hits[1].rule, 'A')
     eq('rotation B inclusive median', scan(98, true).hits[1].rule, 'B')
@@ -3487,6 +3491,17 @@ local function test_rotation()
     local event = scan(100, true)
     eq('rotation merges both rules', event.hits[1].rule, 'A+B')
     eq('rotation one industry', #event.hits, 1)
+    local hit = event.hits[1]
+    eq('three gainers', #hit.gainers, 3)
+    eq('three-session leader', hit.gainers[1].change_pct, 50)
+    eq('tie by code', hit.gainers[2].code, '000002')
+    eq('three positive valuations', #hit.low_pe, 3)
+    eq('lowest PE first', hit.low_pe[1].code, '000004')
+    eq('same stock allowed in both lists', hit.low_pe[3].code, hit.gainers[1].code)
+    eq('snapshot date retained', event.pe_date, '2026-12-11')
+    local partial = scan(100, true, false, 10, function() return {} end)
+    eq('no valuation still has gains', #partial.hits[1].gainers, 3)
+    check('missing PE encoded as array', util_json_encode(partial):find('"low_pe":[]', 1, true))
     eq('rotation recorded', alerts_record({event}), 1)
     eq('rotation same close only once', alerts_record({scan(100, true)}), 0)
     local body
@@ -3497,6 +3512,8 @@ local function test_rotation()
     end)
     alerts_flush()
     check('rotation sent via digest', event.pushed and body and body:find('A+B 测试行业', 1, true), body)
+    check('digest carries ranks and valuation date', body and body:find('样本1 000001 +50.00%', 1, true)
+        and body:find('样本4 000004 9.00倍', 1, true) and body:find('2026-12-11（历史快照）', 1, true), body)
     __notify_set_channels(nil)
     __net_set_transport(nil)
 end
