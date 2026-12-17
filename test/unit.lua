@@ -2406,6 +2406,23 @@ local function test_market()
     eq('on a day the market was 多头', recent and recent.regime, 'bull')
     eq('so nothing is held back', recent and recent.held, nil)
 
+    do
+        local items = {}
+        for i, code in ipairs({'600987', '300987', '920987', '830987'}) do
+            items[i] = { seq=i, id='subnew|'..code..'|'..today, def=1, rule='subnew',
+                code=code, signal_date=today, since_signal_pct=10*i,
+                returns={['1']=i == 1 and 0 or -4, ['3']=i ~= 2 and 3*i or nil, ['5']=i > 2 and 20 or nil} }
+        end
+        assert(store_save('signals', {version=1, seq=4, items=items}))
+        signals_load()
+        local list = signals_list({rule='subnew'})
+        eq('Beijing signals remain visible',list.count,4)
+        eq('average excludes Beijing listings',list.averages.since_signal_pct,15)
+        eq('zero returns count',list.averages['1'],-2)
+        eq('unmatured signals do not dilute returns',list.averages['3'],3)
+        eq('no eligible week has no average',list.averages['5'],nil)
+        eq('average follows displayed rows',signals_list({limit=1}).averages.since_signal_pct,10)
+    end
     -- A record kept under the rule's earlier definition says nothing about
     -- this one: it is dropped on load, not mixed in.
     store_save('signals', { version = 1, seq = 1, items = { { seq = 1, id = 'breakout|600009|' .. today,

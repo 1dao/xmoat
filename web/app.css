@@ -216,6 +216,7 @@ td .sub { display: block; color: var(--muted); font-size: 12px; }
 
 /* Compact watchlists: four-character names over codes; no accidental wrapping. */
 .compact-watch td { white-space: nowrap; }
+.watch-table .signal-average { font-weight: 600; cursor: default; }
 .compact-watch .col-name { width: 4em; min-width: 4em; }
 .compact-watch .col-name .name {
   display: block; width: 4em; max-width: 4em;
@@ -409,6 +410,7 @@ td.date, td.nowrap { white-space: nowrap; }
   .add-form input { flex: 1; width: auto; }
 
   .watch-table thead { display: none; }
+  .watch-table .signal-average .average-pad { display: none; }
   .watch-table, .watch-table tbody, .watch-table tr, .watch-table td { display: block; width: 100%; }
   .watch-table tr {
     display: grid; grid-template-columns: 1fr 1fr; gap: 2px 12px;

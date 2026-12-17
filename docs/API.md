@@ -533,6 +533,8 @@ type SubnewScan = {
 
 ```ts
 type SignalList = {
+  // 本次返回的 items 剔除北交所后逐列等权平均（%），未到期或缺失不计，无样本省略该列。
+  averages: { since_signal_pct?: number, '1'?: number, '3'?: number, '5'?: number },
   rule?: 'breakout' | 'subnew',             // 给了 rule 才有；不给就是各规则混在一起
   title?: string, days: number,
   total: number, count: number,             // 这段时间里一共几条；这次返回了几条

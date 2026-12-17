@@ -280,6 +280,28 @@ function g_exports.signals_record(rule, scan, source)
     return #added, held
 end
 
+-- Each horizon has its own denominator because recent entries have not
+-- reached the longer holding periods. Keep Beijing listings in the details.
+local function signal_averages(items)
+    local sums, counts = {}, {}
+    local function add(key, value)
+        if not util_num(value) then return end
+        sums[key] = (sums[key] or 0) + value
+        counts[key] = (counts[key] or 0) + 1
+    end
+    for _, s in ipairs(items) do
+        local sec = source_em_security(s.code)
+        if sec and sec.market ~= 'BJ' then
+            add('since_signal_pct', s.since_signal_pct)
+            for _, key in ipairs({'1', '3', '5'}) do
+                add(key, s.returns and s.returns[key])
+            end
+        end
+    end
+    for key, sum in pairs(sums) do sums[key] = sum / counts[key] end
+    return sums
+end
+
 -- The record by signal day, newest first, with the two gains worked out on
 -- read. Stored order is the order things were ADDED, and a wider window adds
 -- older signals after newer ones; within one day, the order the scan gave.
@@ -355,6 +377,7 @@ function g_exports.signals_list(opts)
     return {
         rule = opts.rule, title = R and R.title() or nil, days = days,
         total = total, count = #out, items = util_json_array(out),
+        averages = signal_averages(out),
         last_run = last_run,
         daily = signals_daily(),
     }

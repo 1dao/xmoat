@@ -1762,7 +1762,7 @@
           h('th', { class: 'r', text: '信号日以来' }),
           ...[rule === 'subnew' ? '首日涨幅' : '次日涨幅', '三日涨幅', '周涨幅', '月涨幅', '截至最新涨幅'].map(text => h('th', { class: 'r', text })),
           h('th', { class: 'r', text: 'ROE' }), h('th', { text: '' }))),
-        h('tbody', {}, res.items.map(signalRow)))));
+        h('tbody', {}, signalAverageRow(res.averages, rule), res.items.map(signalRow)))));
       if (res.count < res.total) {
         box.append(h('p', { class: 'muted small', text: `只列出最新的 ${res.count} 只。` }));
       }
@@ -1771,6 +1771,15 @@
     box.append(h('p', { class: 'muted', text: '加载信号记录…' }));
     load();
     return { node: box, reload: load };
+  }
+
+  function signalAverageRow(averages = {}, rule) {
+    return h('tr', { class: 'signal-average' },
+      h('td', { colspan: '7', class: 'col-name', text: '平均收益（剔除北交所）' }),
+      ...[['since_signal_pct', '信号日以来'], ['1', rule === 'subnew' ? '首日涨幅' : '次日涨幅'],
+        ['3', '三日涨幅'], ['5', '周涨幅']].map(([key, label]) =>
+        h('td', { class: 'r num', 'data-label': label, text: fmtGain(averages[key]) })),
+      h('td', { colspan: '4', class: 'average-pad' }));
   }
 
   function signalRow(s) {
@@ -1789,7 +1798,7 @@
       h('td', { class: 'r num date', 'data-label': '最新' },
         fmtNum(s.last_close), h('span', { class: 'sub', text: s.last_date || '' })),
       h('td', { class: 'r num', 'data-label': '信号日以来', text: fmtGain(s.since_signal_pct) }),
-      ...[['1', '次日涨幅'], ['3', '三日涨幅'], ['5', '周涨幅'], ['20', '月涨幅']].map(([key, label]) =>
+      ...[['1', s.rule === 'subnew' ? '首日涨幅' : '次日涨幅'], ['3', '三日涨幅'], ['5', '周涨幅'], ['20', '月涨幅']].map(([key, label]) =>
         h('td', { class: 'r num', 'data-label': label, text: fmtGain((s.returns || {})[key]) })),
       h('td', { class: 'r num', 'data-label': '截至最新涨幅', text: fmtGain((s.returns || {}).latest ?? (s.entry_delay ? null : s.since_added_pct)) }),
       h('td', { class: 'r num', 'data-label': 'ROE', text: fmtPct(s.roe) + (s.roe_hint ? ' ' + s.roe_hint : '') }),
