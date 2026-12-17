@@ -303,7 +303,9 @@
   function watchTabs(selected) {
     return h('div', { class: 'seg', role: 'navigation', 'aria-label': '自选分组' },
       ...[['manual', '手动自选', '#/'], ['subnew', '内置规则1（次新股）', '#/watch/subnew'],
-        ['breakout', '内置规则2（横盘周线突破）', '#/watch/breakout']].map(([id, label, href]) =>
+        ['breakout', '内置规则2（横盘周线突破）', '#/watch/breakout'],
+        ['gainers', '内置规则3（板块强势股）', '#/screen/rules/3'],
+        ['low_pe', '内置规则4（板块低估值股）', '#/screen/rules/4']].map(([id, label, href]) =>
         h('a', { href, text: label, 'aria-current': id === selected ? 'page' : 'false' })));
   }
 
@@ -1122,6 +1124,8 @@
   const BUILTIN_TABS = [
     { id: 'subnew', render: (token, rules, n) => subnewCard(token, n) },
     { id: 'breakout', render: (token, rules, n) => ruleCard(rules.find(r => r.id === 'breakout'), token, n) },
+    { id: 'gainers', rotation: '板块强势股 · 三日涨幅降序' },
+    { id: 'low_pe', rotation: '板块低估值股 · 滚动市盈率升序' },
   ];
 
   // Each has its own address, so a reload stays on the same one.
@@ -1141,6 +1145,27 @@
     const number = entry ? BUILTIN_TABS.indexOf(entry) + 1 : null;
     document.title = (entry ? `内置规则${number}` : '筛选') + ' · xmoat';
     setView(loading());
+    if (entry?.rotation) {
+      try {
+        const events = await api('GET', '/api/v1/alerts?limit=500');
+        if (stale(token)) return;
+        const history = events.filter(e => e.kind === 'rotation' && e.candidate_rules);
+        setView(h('h1', { text: `规则${number} · ${entry.rotation}` }), screenTabs(tab),
+          h('p', { class: 'muted', text: '按收盘提醒日期展示，每个行业最多三只。仅显示有板块信号的交易日。' }),
+          !history.length ? h('div', { class: 'card empty', text: '暂无符合新版规则的板块提醒。' }) : null,
+          ...history.map(e => h('section', { class: 'card' },
+            h('h2', { text: e.date }),
+            h('p', { class: 'muted', text: e.detail.split('\n')[0] }),
+            ...e.hits.map((hit, i) => h('div', {},
+              h('h3', { text: `${i + 1}. ${hit.industry} · ${hit.rule} · 成交额增幅 ${fmtPct(hit.amount_pct)}` }),
+              hit[tab].length ? hit[tab].map(s => h('p', {},
+                h('a', { href: '#/stock/' + s.code, text: s.name + ' ' + s.code }),
+                ` · 三日 ${fmtPct(s.change_pct, 2)} · PE ${fmtNum(s.pe_ttm, 2)} · MA20 乖离 ${fmtPct(s.ma20_bias_pct)} · 换手 ${fmtPct(s.turnover)}`))
+                : h('p', { class: 'muted', text: '无符合条件的股票' }))),
+            e.skipped ? h('p', { class: 'muted', text: `当日数据不足，跳过 ${e.skipped} 只。` }) : null)));
+      } catch (e) { if (!stale(token)) setView(errorCard(e, route)); }
+      return;
+    }
     let status, rules;
     try {
       [status, rules] = await Promise.all([

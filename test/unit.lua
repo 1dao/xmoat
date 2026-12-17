@@ -3457,6 +3457,16 @@ local function test_intraday()
 end
 
 local function test_rotation()
+    local tx = 'v_sh600888="1~Sample~600888~108~100~101~10~' .. string.rep('~',23)
+        .. '20261214150100~8~8~109~100~108/10/106000~10~11~12.5~33.6";'
+    __net_set_transport(function() return { status = 200, body = tx } end)
+    local q = snapshot_rotation({'600888'}, '2026-12-14')['600888']
+    eq('supplement turnover', q and q.turnover, 12.5)
+    eq('supplement PE', q and q.pe_ttm, 33.6)
+    eq('wrong day excluded', snapshot_rotation({'600888'}, '2026-12-15')['600888'], nil)
+    tx = tx:gsub('150100','145900')
+    eq('intraday excluded', snapshot_rotation({'600888'}, '2026-12-14')['600888'], nil)
+    __net_set_transport(nil)
     local function scan(close, shrinking, stale, count, valuations)
         local observe, finish = rotation_collect('2026-12-14')
         for i = 1, count or 10 do
@@ -3466,7 +3476,12 @@ local function test_rotation()
                 { date = '2026-12-11', close = 100, amount = 120 },
                 { date = '2026-12-14', close = i == 1 and 150 or close, amount = 150 },
             }
+            rows[4].turnover = i == 9 and 21 or 20
+            if i == 8 then rows[4].close = 115 end
             if stale and i == 1 then rows[4] = nil end
+            for j = 1, 16 do
+                table.insert(rows, 1, { date = util_date_add_days('2026-12-09', -j), close = i == 10 and 60 or 100 })
+            end
             observe({ industry = '测试行业', code = string.format('%06d', i), name = '样本' .. i }, rows)
         end
         observe({ industry = '其他' }, {
@@ -3478,7 +3493,9 @@ local function test_rotation()
         return finish((count or 10) + 1, valuations or function()
             return { ['000001'] = { pe_ttm = 18 }, ['000002'] = { pe_ttm = -1 },
                      ['000003'] = { pe_ttm = 0 }, ['000004'] = { pe_ttm = 9 },
-                     ['000005'] = { pe_ttm = 9 }, ['000006'] = { pe_ttm = 30 } }, '2026-12-11'
+                     ['000005'] = { pe_ttm = 9 }, ['000006'] = { pe_ttm = 30 },
+                     ['000007'] = { pe_ttm = 40 }, ['000008'] = { pe_ttm = 39.99 },
+                     ['000009'] = { pe_ttm = 1 }, ['000010'] = { pe_ttm = 2 } }, '2026-12-14'
         end)
     end
     eq('rotation A inclusive median', scan(101, false).hits[1].rule, 'A')
@@ -3493,14 +3510,17 @@ local function test_rotation()
     eq('rotation one industry', #event.hits, 1)
     local hit = event.hits[1]
     eq('three gainers', #hit.gainers, 3)
-    eq('three-session leader', hit.gainers[1].change_pct, 50)
-    eq('tie by code', hit.gainers[2].code, '000002')
+    eq('three-session leader', hit.gainers[1].code, '000008')
+    eq('tie by code', hit.gainers[2].code, '000004')
     eq('three positive valuations', #hit.low_pe, 3)
     eq('lowest PE first', hit.low_pe[1].code, '000004')
-    eq('same stock allowed in both lists', hit.low_pe[3].code, hit.gainers[1].code)
-    eq('snapshot date retained', event.pe_date, '2026-12-11')
+    eq('same stock allowed in both lists', hit.low_pe[1].code, hit.gainers[2].code)
+    eq('snapshot date retained', event.pe_date, '2026-12-14')
     local partial = scan(100, true, false, 10, function() return {} end)
-    eq('no valuation still has gains', #partial.hits[1].gainers, 3)
+    eq('missing PE blocks rule 3', #partial.hits[1].gainers, 0)
+    eq('turnover and MA20 exclude cheap stocks', hit.low_pe[3].code, '000006')
+    local old = scan(100, true, false, 10, function() return { ['000004'] = { pe_ttm = 5 } }, '2026-12-11' end)
+    eq('older valuations cannot qualify', #old.hits[1].low_pe, 0)
     check('missing PE encoded as array', util_json_encode(partial):find('"low_pe":[]', 1, true))
     eq('rotation recorded', alerts_record({event}), 1)
     eq('rotation same close only once', alerts_record({scan(100, true)}), 0)
@@ -3512,8 +3532,8 @@ local function test_rotation()
     end)
     alerts_flush()
     check('rotation sent via digest', event.pushed and body and body:find('A+B 测试行业', 1, true), body)
-    check('digest carries ranks and valuation date', body and body:find('样本1 000001 +50.00%', 1, true)
-        and body:find('样本4 000004 9.00倍', 1, true) and body:find('2026-12-11（历史快照）', 1, true), body)
+    check('digest carries ranks and valuation date', body and body:find('规则3 强势股：样本8 000008 +15.00% PE 39.99', 1, true)
+        and body:find('规则4 低估值股：样本4 000004 +0.00% PE 9.00', 1, true), body)
     __notify_set_channels(nil)
     __net_set_transport(nil)
 end

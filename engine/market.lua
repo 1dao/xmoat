@@ -120,8 +120,7 @@ function g_exports.market_rotation_pe(day)
         if ok and rows then return rows, day end
     end
     local rows = {}
-    date = doc and doc.trade_date
-    if type(date) ~= 'string' or date == '' or date > day then return rows end
+    if not doc or doc.trade_date ~= day then return rows end
     for _, r in ipairs(doc.rows) do rows[r.code] = r end
     return rows, date
 end

@@ -341,7 +341,7 @@ function g_exports.alerts_run()
                 end
             end
             if finish and reported then
-                local ok, event, why = pcall(finish, reported.total, market_rotation_pe)
+                local ok, event, why = pcall(finish, reported.total, market_rotation_pe, snapshot_rotation)
                 if not ok or why then
                     problems[#problems + 1] = { kind = 'rotation', error = tostring(why or event) }
                 elseif event then

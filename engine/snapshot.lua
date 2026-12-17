@@ -40,7 +40,9 @@ local function parse_fields(source, sec, f)
     if avg < lo - 0.02 or avg > hi + 0.02 then return nil, '成交均价超出当日区间' end
     return { source=source, code=sec.code, name=name, date=day, updated_at=stamp..'+08:00',
         price=price, pre_close=prev, open=o, high=hi, low=lo, volume=volume/100,
-        amount=amount, avg_price=avg, change_pct=(price/prev-1)*100 }
+        amount=amount, avg_price=avg,
+        turnover=source == 'tencent' and tonumber(f[39]) or nil,
+        pe_ttm=source == 'tencent' and tonumber(f[40]) or nil, change_pct=(price/prev-1)*100 }
 end
 
 function g_exports.snapshot_parse(source, code, body)
@@ -71,4 +73,30 @@ function g_exports.snapshot_fetch(code, source)
         q.name = ok and name or nil
     end
     return q
+end
+
+-- TDX bars have no turnover. Only request the missing fields for stocks
+-- that passed the price screen, and never substitute an intraday quote.
+function g_exports.snapshot_rotation(codes, day)
+    local out = {}
+    for i = 1, #codes, 60 do
+        local keys = {}
+        local last = math.min(i + 59, #codes)
+        for j = i, last do
+            local sec = source_em_security(codes[j])
+            if sec then keys[#keys+1] = sec.market:lower() .. sec.code end
+        end
+        if #keys > 0 then
+            local ok, r = pcall(net_get, feeds.tencent.url .. table.concat(keys, ','),
+                {timeout_ms=5000, retries=0})
+            if not ok or not r then break end
+            for j = i, last do
+                local q = snapshot_parse('tencent', codes[j], r.body)
+                if q and q.date == day and q.updated_at:sub(12,16) >= '15:00' then
+                    out[codes[j]] = { turnover=q.turnover, pe_ttm=q.pe_ttm }
+                end
+            end
+        end
+    end
+    return out
 end

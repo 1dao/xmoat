@@ -23,10 +23,20 @@ local function hit(name, group, market)
              change_pct = change, amount_pct = (v[3] / v[1] - 1) * 100, stocks = #r }
 end
 
+-- Missing data is not a passing screen. Check known exclusions first so
+-- a disqualified stock never needs a supplementary quote.
+local function eligible(s)
+    if s.change_pct > 15 + 1e-9 or (s.bias and s.bias > 20 + 1e-9)
+        or (s.pe_ttm and (s.pe_ttm <= 0 or s.pe_ttm >= 40))
+        or (s.turnover and (s.turnover < 0 or s.turnover > 20)) then return false end
+    if s.bias and s.pe_ttm and s.turnover then return true end
+    return nil
+end
+
 local function shortlist(members, field)
     local list = {}
     for _, s in ipairs(members) do
-        if s[field] then list[#list + 1] = s end
+        if s.eligible then list[#list + 1] = s end
     end
     table.sort(list, function(a, b)
         if a[field] == b[field] then return a.code < b.code end
@@ -36,11 +46,11 @@ local function shortlist(members, field)
     local result, labels = {}, {}
     for i = 1, math.min(3, #list) do
         local s = list[i]
-        result[i] = { code = s.code, name = s.name, [field] = s[field] }
-        local value = string.format(field == 'pe_ttm' and '%.2f倍' or '%+.2f%%', s[field])
-        labels[i] = s.name .. ' ' .. s.code .. ' ' .. value
+        result[i] = { code = s.code, name = s.name, change_pct = s.change_pct,
+                      pe_ttm = s.pe_ttm, ma20_bias_pct = s.bias, turnover = s.turnover }
+        labels[i] = string.format('%s %s %+.2f%% PE %.2f', s.name, s.code, s.change_pct, s.pe_ttm)
     end
-    return util_json_array(result), #labels > 0 and table.concat(labels, '、') or '暂无有效数据'
+    return util_json_array(result), #labels > 0 and table.concat(labels, '、') or '无符合条件的股票'
 end
 
 function g_exports.rotation_collect(day)
@@ -58,6 +68,15 @@ function g_exports.rotation_collect(day)
         -- A suspension must not shift one stock's comparison dates. A
         -- majority window also works when no index was fetched for review.
         local n = #bars
+        if n >= 20 and bars[n].date == day then
+            local sum = 0
+            for i = n-19, n do
+                local close = util_num(bars[i].close)
+                if not close or close <= 0 then sum = 0; break end
+                sum = sum + close
+            end
+            if sum > 0 then tail.bias = (bars[n].close * 20 / sum - 1) * 100 end
+        end
         if n >= 4 and bars[n].date == day then
             local dates = { bars[n-3].date, bars[n-2].date, bars[n-1].date, day }
             for i = 1, 4 do if not tail[dates[i]] then return end end
@@ -67,7 +86,7 @@ function g_exports.rotation_collect(day)
         end
     end
 
-    local function finish(total, valuations)
+    local function finish(total, valuations, supplement)
         if total < 10 then return end
         -- Missing files can mimic market contraction. Suppress a partial
         -- scan instead of publishing a signal based on a different universe.
@@ -87,7 +106,7 @@ function g_exports.rotation_collect(day)
                     g.returns[#g.returns + 1] = change
                     if stock.code then
                         g.members[#g.members + 1] = { code = stock.code, name = stock.name or stock.code,
-                                                     change_pct = change }
+                                                     change_pct = change, bias = stock.bias, turnover = util_num(last.turnover) }
                     end
                 end
             end
@@ -110,25 +129,42 @@ function g_exports.rotation_collect(day)
             return x.amount_pct > y.amount_pct
         end)
         local rows, pe_date = valuations(day)
-        local lines = { pe_date and ('滚动市盈率截至 ' .. pe_date .. (pe_date ~= day and '（历史快照）' or ''))
-                                  or '滚动市盈率暂不可用' }
+        local missing = {}
+        for _, h in ipairs(hits) do
+            for _, s in ipairs(groups[h.industry].members) do
+                local row = rows[s.code]
+                if pe_date == day and row then s.pe_ttm = util_num(row.pe_ttm) end
+                if s.bias and eligible(s) == nil then
+                    missing[#missing+1] = s.code
+                end
+            end
+        end
+        local extra = {}
+        if #missing > 0 and supplement then extra = supplement(missing, day) end
+        local lines = { '规则3/4：0<PE<40，三日涨幅≤15%，MA20正乖离≤20%，换手率≤20%' }
+        local skipped = 0
         for rank, h in ipairs(hits) do
             local members = groups[h.industry].members
             for _, s in ipairs(members) do
-                local row = rows[s.code]
-                local pe = row and util_num(row.pe_ttm)
-                if pe and pe > 0 then s.pe_ttm = pe end
+                local q = extra[s.code] or {}
+                s.pe_ttm = s.pe_ttm or util_num(q.pe_ttm)
+                s.turnover = s.turnover or util_num(q.turnover)
+                s.eligible = eligible(s)
+                if s.eligible == nil then skipped = skipped + 1 end
             end
             local gain, low
             h.gainers, gain = shortlist(members, 'change_pct')
             h.low_pe, low = shortlist(members, 'pe_ttm')
             lines[#lines + 1] = string.format('%d. %s %s 涨跌%+.2f%% 额%+.1f%%',
                 rank, h.rule, h.industry, h.change_pct, h.amount_pct)
-            lines[#lines + 1] = '三日涨幅前三：' .. gain
-            lines[#lines + 1] = '低PE前三：' .. low
+            lines[#lines + 1] = '规则3 强势股：' .. gain
+            lines[#lines + 1] = '规则4 低估值股：' .. low
+        end
+        if skipped > 0 then
+            lines[#lines+1] = string.format('缺少当日估值、换手率或均线，跳过 %d 只', skipped)
         end
         return { id = 'rotation:' .. day, kind = 'rotation', code = 'rotation', name = '资金潜伏',
-                 date = day, hits = hits, pe_date = pe_date,
+                 date = day, hits = hits, pe_date = day, candidate_rules = true, skipped = skipped,
                  title = string.format('%s 放量横盘 %d 个行业（A 普通 / B 逆势）', day, #hits),
                  detail = table.concat(lines, '\n') }
     end
