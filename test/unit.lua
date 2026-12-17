@@ -3452,6 +3452,56 @@ local function test_intraday()
     eq('stale Tencent rejected',intraday_quote(code,now),nil)
     local direct = api_call('stock.snapshot',{code=code,source='tencent'})
     eq('explicit snapshot source',direct.data and direct.data.source,'tencent')
+    local function seed(key, date, close)
+        local t = assert(quote_resolve(key))
+        assert(store_save(t.key, {version=1, code=t.sec.code, kind=t.kind, source='tdx',
+            adjust='qfq', last_date=date, first_date=date, fetched_at=date..'T08:00:00Z',
+            rows={{date=date,close=close}}}))
+    end
+    local after = '2026-12-11T08:00:00Z'
+    local yesterday = '2026-12-10'
+    local final = sina:gsub('10:32:40','15:00:00')
+    local first, requests = final, 0
+    __net_set_transport(function(url)
+        if url:find('sinajs.cn',1,true) then
+            requests = requests + 1
+            if url:find('sh000001',1,true) then
+                return {status=200,body=final:gsub('sh600888','sh000001'):gsub('100000,','20000,')}
+            end
+            return {status=200,body=first}
+        end
+        if url:find('gtimg.cn',1,true) then return {status=200,body=tx:gsub('103300','150100')} end
+        return {status=200,body='{}'}
+    end)
+    seed(code,yesterday,100)
+    eq('no snapshot before close',quote_refresh(code,{now=day..'T06:00:00Z'}),nil)
+    eq('no snapshot on full rebuild',quote_refresh(code,{now=after,full=true}),nil)
+    eq('no snapshot when fallback disabled',quote_refresh(code,{now=after,fallback=false}),nil)
+    eq('no snapshot requests for ineligible refreshes',requests,0)
+    local daily = assert(quote_refresh(code,{now=after}))
+    eq('Sina daily fallback',daily.source,'sina')
+    eq('daily snapshot extends history',daily.rows[2].close,99)
+    eq('daily volume in lots',daily.rows[2].volume,10)
+    first = final:gsub(day:gsub('%-', '%%-'),yesterday)
+    eq('previous session snapshot rejected',assert(quote_refresh(code,{now=after})).source,'tencent')
+    first = sina
+    daily = assert(quote_refresh(code,{now=after}))
+    eq('intraday Sina rejected for daily close',daily.source,'tencent')
+    eq('replace same day without duplication',#daily.rows,2)
+    eq('Tencent final price',daily.rows[2].close,108)
+    seed(code,yesterday,101)
+    eq('reject adjusted basis mismatch',quote_refresh(code,{now=after}),nil)
+    eq('failed snapshot preserves cache',quote_load(code).last_date,yesterday)
+    seed(code,'2026-12-09',100)
+    eq('never bridge missing daily bars',quote_refresh(code,{now=after}),nil)
+    seed(code,yesterday,100)
+    local batch = quote_prefetch({code},{source='tdx',now=after})
+    eq('serial scan retry includes snapshots',batch.recovered,1)
+    eq('scan persisted Tencent close',quote_load(code).source,'tencent')
+    seed('idx:000001',yesterday,100)
+    daily = assert(quote_refresh('idx:000001',{now=after}))
+    eq('Shanghai index uses SH and skips stock average check',daily.source,'sina')
+    eq('index snapshot has no turnover',daily.rows[2].turnover,nil)
     __net_set_transport(nil)
     __tdx_set_transport(empty_tdx)
 end

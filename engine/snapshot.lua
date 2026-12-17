@@ -7,7 +7,7 @@ local feeds = {
     tencent = { url='https://qt.gtimg.cn/q=', prefix='v_', sep='~' },
 }
 
-local function parse_fields(source, sec, f)
+local function parse_fields(source, sec, f, index)
     local name, stamp, o, prev, price, hi, lo, volume, amount
     if source == 'sina' then
         name, stamp = f[1], (f[31] or '') .. 'T' .. (f[32] or '')
@@ -34,10 +34,11 @@ local function parse_fields(source, sec, f)
     -- Sina reports shares. Tencent can report either shares (e.g. STAR)
     -- or rounded lots. Accept only a unit consistent with the traded range.
     local avg = amount / volume
-    if source == 'tencent' and avg > hi + 0.02 then
+    -- Index points are unrelated to the average share price of constituents.
+    if source == 'tencent' and (index or avg > hi + 0.02) then
         volume, avg = volume * 100, avg / 100
     end
-    if avg < lo - 0.02 or avg > hi + 0.02 then return nil, '成交均价超出当日区间' end
+    if not index and (avg < lo - 0.02 or avg > hi + 0.02) then return nil, '成交均价超出当日区间' end
     return { source=source, code=sec.code, name=name, date=day, updated_at=stamp..'+08:00',
         price=price, pre_close=prev, open=o, high=hi, low=lo, volume=volume/100,
         amount=amount, avg_price=avg,
@@ -46,7 +47,8 @@ local function parse_fields(source, sec, f)
 end
 
 function g_exports.snapshot_parse(source, code, body)
-    local feed, sec = feeds[source], source_em_security(code)
+    local t = quote_resolve(code)
+    local feed, sec = feeds[source], t and t.sec
     if not feed or not sec or type(body) ~= 'string' then return nil, '无效行情请求' end
     local key = feed.prefix .. sec.market:lower() .. sec.code
     local data = body:match('%f[%w_]'..key..'="([^"]*)"')
@@ -55,18 +57,19 @@ function g_exports.snapshot_parse(source, code, body)
     for value in (data..feed.sep):gmatch('([^'..feed.sep..']*)'..feed.sep) do
         fields[#fields+1] = value
     end
-    return parse_fields(source, sec, fields)
+    return parse_fields(source, sec, fields, t.kind == 'index')
 end
 
 function g_exports.snapshot_fetch(code, source)
-    local feed, sec = feeds[source], source_em_security(code)
+    local t = quote_resolve(code)
+    local feed, sec = feeds[source], t and t.sec
     if not feed or not sec then return nil, '无效行情请求' end
     local r, err = net_get(feed.url..sec.market:lower()..sec.code,
         {headers=feed.headers, timeout_ms=5000, retries=0})
     if not r then return nil, err end
     -- Older embedded runtimes have no GBK converter. Only the name
     -- needs decoding, and raw GBK must never reach a JSON response.
-    local q, why = snapshot_parse(source, sec.code, r.body)
+    local q, why = snapshot_parse(source, code, r.body)
     if not q then return nil, why end
     if q.name:find('[\128-\255]') then
         local ok, name = pcall(utils.to_utf8, q.name, 'gbk')

@@ -135,6 +135,44 @@ function g_exports.quote_is_stale(doc, max_age_min)
     return age >= max_age_min
 end
 
+-- A snapshot can finish a session, but cannot repair a gap or rebase history.
+local function closing_snapshot(code, old, opts)
+    if opts.full or not old or old.adjust ~= 'qfq' or not old.rows then return end
+    local day = calendar_archive_day(opts.now)
+    if not day or (opts.target and day ~= opts.target) then return end
+    local n = #old.rows
+    if n > 0 and old.rows[n].date == day then n = n - 1 end
+    local prev = old.rows[n]
+    if not prev or not util_num(prev.close) or prev.close <= 0
+        or not util_date_valid(prev.date) or prev.date >= day then return end
+    local next_day = calendar_next_weekday(prev.date)
+    while next_day and next_day < day and calendar_is_trading_day(next_day) == false do
+        next_day = calendar_next_weekday(next_day)
+    end
+    if next_day ~= day then return end
+    local errors = {}
+    for _, source in ipairs({'sina', 'tencent'}) do
+        if opts.deadline and util_now_ms() >= opts.deadline then break end
+        local q, why = snapshot_fetch(code, source)
+        if q then
+            if q.date ~= day or q.updated_at:sub(12,19) < '15:00:00' then
+                why = '缺少 ' .. day .. ' 收盘快照'
+            elseif math.abs(q.pre_close - prev.close) > 0.0005 then
+                why = '昨收与缓存不符，需重新复权'
+            else
+                local rows = {}
+                for i = 1, n do rows[i] = old.rows[i] end
+                rows[n+1] = { date=day, open=q.open, high=q.high, low=q.low, close=q.price,
+                    volume=q.volume, amount=q.amount, change_pct=q.change_pct,
+                    turnover=old.kind ~= 'index' and util_num(q.turnover) or nil }
+                return { rows=rows, name=old.name or q.name }, source
+            end
+        end
+        errors[#errors+1] = (source == 'sina' and '新浪 ' or '腾讯 ') .. tostring(why)
+    end
+    return nil, nil, table.concat(errors, '；')
+end
+
 -- COROUTINE-ONLY. Fetch the days that are missing and store the result.
 -- Returns the document, or nil plus (error code, message).
 --
@@ -206,6 +244,9 @@ function g_exports.quote_refresh(code, opts)
                 merged = all.rows
                 res.name = all.name or res.name
             end
+            if opts.target and merged[#merged].date ~= opts.target then
+                return nil, '行情未更新至 ' .. opts.target
+            end
             return { rows = merged, name = res.name, drifted = drifted }
         end
 
@@ -221,14 +262,19 @@ function g_exports.quote_refresh(code, opts)
                 err = string.format('%s %s；%s %s', LABEL[source], err, LABEL[other], why)
             end
         end
+        if not res and (other or opts.after_tdx) then
+            local closing, feed, why = closing_snapshot(code, old, opts)
+            if closing then
+                res, source = closing, feed
+            elseif why and why ~= '' then
+                err, empty = err .. '；' .. why, false
+            end
+        end
         if not res then
             if empty then return nil, 'not_found', tostring(code) .. ' 没有行情数据' end
             return nil, 'upstream', '行情获取失败：' .. err
         end
         local merged, drifted = res.rows, res.drifted
-        if opts.target and merged[#merged].date ~= opts.target then
-            return nil, 'upstream', '行情未更新至 ' .. opts.target
-        end
 
         -- Keep the newest QUOTE_MAX_DAYS. Four years covers a 250-day average,
         -- a chip distribution and a backtest over several cycles; the whole
@@ -320,7 +366,7 @@ function g_exports.quote_prefetch(codes, opts)
     local archive, target
     local threshold = cfg_int('TDX_FILE_MIN_CODES', 500)
     if source == 'tdx' and threshold > 0 and #queue >= threshold then
-        target = calendar_archive_day()
+        target = calendar_archive_day(opts.now)
         if target then
             local why
             archive, why = tdx_file_prepare(queue, target)
@@ -371,7 +417,7 @@ function g_exports.quote_prefetch(codes, opts)
             else
                 local got, kind, err = quote_refresh(code, {
                     source = source, full = opts.force, max_days = opts.max_days,
-                    deadline = deadline, fallback = source ~= 'tdx', archive = archive, target = target,
+                    deadline = deadline, fallback = source ~= 'tdx', archive = archive, target = target, now = opts.now,
                 })
                 if source == 'tdx' and not got and (kind == 'upstream' or kind == 'not_found') then
                     retry[#retry + 1] = { code = code, error = err }
@@ -409,7 +455,7 @@ function g_exports.quote_prefetch(codes, opts)
         else
             got, _, err = quote_refresh(item.code, {
                 source = 'em', full = opts.force, max_days = opts.max_days,
-                deadline = deadline, fallback = false, target = target,
+                deadline = deadline, fallback = false, after_tdx = true, target = target, now = opts.now,
             })
         end
         complete(item.code, got, not got and

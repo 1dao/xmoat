@@ -479,7 +479,9 @@ type Scan = {
 
 股票和指数日线在通达信与东方财富之间双向回退，每个来源最多尝试一轮。切换来源时按新来源独立建立前复权序列。
 批量预取先并行请求通达信，再串行请求东方财富补缺。`recovered` 是 `fetched` 中换源成功的数量。
-`failed` 包含两个来源均未能更新、超时或保存失败的股票。在线扫描及回测跳过这些股票，保留缓存供 `offline=true` 使用。
+两个日线源均失败后，股票、指数和批量预取依次尝试新浪、腾讯收盘快照。按交易日历确定目标日（默认北京时间 15:10 后可补当天），
+要求快照为目标日 15:00 或之后，且昨收与缓存中上一交易日收盘一致。快照只能追加或替换目标日，不能补多日缺口或用于强制重建。
+下次恢复日线源时会整段重取。`failed` 包含所有可用来源均未能更新、超时或保存失败的股票。在线扫描及回测跳过这些股票，保留缓存供 `offline=true` 使用。
 同一次 `signals.run` 或每日检查中，两条规则对相同股票池共享预取结果，统计数只计一次。
 只要发生换源或最终失败，即使没有新信号，记录信号的扫描也会通过已配置渠道汇总提醒。
 普通查询和独立预取只返回结果，不主动推送。
@@ -655,14 +657,14 @@ type Quotes = {                             // 日线，前复权
   fetched_at: string,                       // 这份缓存是什么时候抓的
   first_date: string, last_date: string,    // 缓存覆盖的区间
   days: number,                             // 缓存里一共多少个交易日
-  source: 'em' | 'tdx',                     // 这份缓存是谁填的，见 METRICS
+  source: 'em' | 'tdx' | 'sina' | 'tencent', // 最近更新来源，新浪、腾讯仅补收盘日线
   rows: {
     date: string,
     open: number, high: number, low: number, close: number,
     volume: number,                         // 手
     amount: number,                         // 元
     change_pct: number,                     // %
-    turnover: number,                       // 换手率 %
+    turnover?: number,                      // 换手率 %，指数、通达信和新浪快照可能缺失
   }[],                                      // 由旧到新，只含请求的 days 条
 }
 
