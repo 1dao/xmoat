@@ -1156,8 +1156,12 @@
           ...history.map(e => h('section', { class: 'card' },
             h('h2', { text: e.date }),
             h('p', { class: 'muted', text: e.detail.split('\n')[0] }),
+            e.grouping ? h('p', { text: `近${e.grouping.days}日${e.grouping.relative ? '相对' : '原始'}收益相关 ≥ ${e.grouping.threshold} · ${e.grouping.groups} 组 · 未分组 ${e.grouping.unknown} 个${e.grouping.concentrated ? ' · 注意同向集中' : ''}` }) : null,
             ...e.hits.map((hit, i) => h('div', {},
               h('h3', { text: `${i + 1}. ${hit.industry} · ${hit.rule} · 成交额增幅 ${fmtPct(hit.amount_pct)}` }),
+              e.grouping ? h('p', { class: 'muted', text: hit.group_id
+                ? `组${hit.group_id} · ${isNum(hit.correlation) ? '与' + hit.group_leader + '相关 ' + fmtNum(hit.correlation, 2) : '组内成交额增幅第一'}${hit.folded ? ' · 推送中已折叠' : ''}`
+                : '历史不足或收益无波动，未分组' }) : null,
               hit[tab].length ? hit[tab].map(s => h('p', {},
                 h('a', { href: '#/stock/' + s.code, text: s.name + ' ' + s.code }),
                 ` · 三日 ${fmtPct(s.change_pct, 2)} · PE ${fmtNum(s.pe_ttm, 2)} · MA20 乖离 ${fmtPct(s.ma20_bias_pct)} · 换手 ${fmtPct(s.turnover)}`))

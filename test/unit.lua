@@ -3523,6 +3523,40 @@ local function test_intraday()
     __tdx_set_transport(empty_tdx)
 end
 
+local function test_rotation_groups()
+    local function scan(relative, cap)
+        local day = '2026-12-14'
+        local observe, finish = rotation_collect(day, { days = 20, threshold = .7, relative = relative, cap = cap })
+        local pe = {}
+        for g = 1, 4 do
+            for i = 1, 10 do
+                local rows, code = {}, string.format('%06d', g*100+i)
+                pe[code] = { pe_ttm = 10 }
+                for j = 0, 20 do
+                    local move = g <= 2 and 1 or -1
+                    local close = 100 + (j%2) + move*(j%3)*.1
+                    if j >= 17 then close = 100 end
+                    rows[#rows+1] = { date = util_date_add_days(day, j-20), close = close,
+                        amount = 100+j*(5-g), turnover = 5 }
+                end
+                observe({ industry = '行业'..g, code = code, name = code }, rows)
+            end
+        end
+        return finish(40, function() return pe, day end)
+    end
+    local e = scan(true, 1)
+    eq('relative groups remove common moves', e.grouping.groups, 2)
+    eq('group leader uses amount growth', e.hits[2].group_leader, '行业1')
+    check('concentration warning', e.grouping.concentrated and e.detail:find('同向集中',1,true))
+    eq('one shortlist per group', e.grouping.shown, 2)
+    check('folded stock retained in API only', e.hits[2].folded and #e.hits[2].gainers == 3
+        and not e.detail:find('000201',1,true))
+    local raw = scan(false, 2)
+    eq('raw grouping includes common moves', raw.grouping.groups, 1)
+    eq('two lists kept', raw.grouping.shown, 2)
+    eq('unlimited keeps all', scan(true, 0).grouping.shown, 4)
+end
+
 local function test_rotation()
     local tx = 'v_sh600888="1~Sample~600888~108~100~101~10~' .. string.rep('~',23)
         .. '20261214150100~8~8~109~100~108/10/106000~10~11~12.5~33.6";'
@@ -3575,6 +3609,7 @@ local function test_rotation()
     local event = scan(100, true)
     eq('rotation merges both rules', event.hits[1].rule, 'A+B')
     eq('rotation one industry', #event.hits, 1)
+    eq('short history stays visible', event.grouping.unknown, 1)
     local hit = event.hits[1]
     eq('three gainers', #hit.gainers, 3)
     eq('three-session leader', hit.gainers[1].code, '000008')
@@ -3646,6 +3681,7 @@ local function run_all()
     test_intraday()
     test_groups()
     test_rotation()
+    test_rotation_groups()
 end
 
 return {

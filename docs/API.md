@@ -637,7 +637,12 @@ type Alert = {
   pe_date?: string, // rotation 的 PE_TTM 快照日期，新版名单只使用信号日数据，旧记录可能使用历史快照
   candidate_rules?: boolean, // true 表示已应用规则 3、4 的共同过滤，旧记录没有此字段
   skipped?: number, // 因数据不足跳过的候选股数
+  grouping?: { days: number, threshold: number, relative: boolean, cap: number,
+               groups: number, unknown: number, shown: number, concentrated: boolean },
   hits?: { industry: string, rule: 'A' | 'B' | 'A+B', change_pct: number, amount_pct: number, stocks: number,
+           // 编号从 1 开始，仅在本次提醒内有效。组首不带 correlation，未分组行业没有组字段。
+           // folded 仅折叠推送中的候选名单，结构化数据仍保留。
+           group_id?: number, group_leader?: string, correlation?: number, folded?: boolean,
            // 按成交额增幅降序排列行业。旧记录可能没有下列名单，新记录每组 0–3 只。
            gainers?: { code: string, name: string, change_pct: number, pe_ttm?: number, ma20_bias_pct?: number, turnover?: number }[],
            low_pe?: { code: string, name: string, pe_ttm: number, change_pct?: number, ma20_bias_pct?: number, turnover?: number }[] }[],
