@@ -213,7 +213,10 @@ function g_exports.alerts_fetch_problem(fetch)
         local used = fetch.total - #failed
         msg = string.format('覆盖 %.2f%%（%d/%d），选股不完整。换源成功 %d 只，失败跳过 %d 只',
             fetch.coverage_pct or 100 * used / math.max(1, fetch.total), used, fetch.total, recovered, #failed)
-        msg = msg .. '。' .. failed[1].code .. ' ' .. failed[1].error
+        local codes = {}
+        for i = 1, math.min(5, #failed) do codes[i] = failed[i].code end
+        msg = msg .. '。' .. table.concat(codes, '、') .. (#failed > 5 and '等' or '')
+            .. (#failed > 1 and '。首只原因：' or ' ') .. failed[1].error
     end
     return { kind = 'scan_prices', error = msg }
 end

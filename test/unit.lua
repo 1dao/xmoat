@@ -1562,6 +1562,10 @@ local function test_quote()
     eq('reverse fallback records its source', quote_status('600519').source, 'em')
     local note = alerts_fetch_problem(reverse)
     check('recovery alone is reported', note and note.error:find('换源成功 1 只', 1, true))
+    local partial = alerts_fetch_problem({total=5388, failed={
+        {code='600001',error='跳过收盘快照：无前复权缓存'}, {code='600002'}, {code='600003'}}})
+    local brief = report_problems_brief({partial})
+    check('partial scan lists codes and labels first reason', brief:find('600001、600002、600003。首只原因：跳过收盘快照',1,true))
     __tdx_set_transport(function(req)
         if req.msg == 'xdxr' then return nil, 'no adjustments' end
         return tdx_up(req)
@@ -3490,6 +3494,9 @@ local function test_intraday()
         if url:find('gtimg.cn',1,true) then return {status=200,body=tx:gsub('103300','150100')} end
         return {status=200,body='{}'}
     end)
+    seed(code,'2026-12-09',100)
+    local _, _, gap = quote_refresh(code,{now=after,source='em',fallback=false,after_tdx=true})
+    check('scan explains skipped snapshot',gap and gap:find('缓存不连续，末日 2026-12-09',1,true),gap)
     seed(code,yesterday,100)
     eq('no snapshot before close',quote_refresh(code,{now=day..'T06:00:00Z'}),nil)
     eq('no snapshot on full rebuild',quote_refresh(code,{now=after,full=true}),nil)

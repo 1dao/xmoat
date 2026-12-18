@@ -137,22 +137,29 @@ end
 
 -- A snapshot can finish a session, but cannot repair a gap or rebase history.
 local function closing_snapshot(code, old, opts)
-    if opts.full or not old or old.adjust ~= 'qfq' or not old.rows then return end
+    local function skip(reason)
+        if opts.after_tdx then return nil, nil, '跳过收盘快照：' .. reason end
+    end
+    if opts.full then return skip('全量重建') end
+    if not old or old.adjust ~= 'qfq' or not old.rows then return skip('无前复权缓存') end
     local day = calendar_archive_day(opts.now)
-    if not day or (opts.target and day ~= opts.target) then return end
+    if not day or (opts.target and day ~= opts.target) then return skip('无匹配收盘日') end
     local n = #old.rows
     if n > 0 and old.rows[n].date == day then n = n - 1 end
     local prev = old.rows[n]
     if not prev or not util_num(prev.close) or prev.close <= 0
-        or not util_date_valid(prev.date) or prev.date >= day then return end
+        or not util_date_valid(prev.date) or prev.date >= day then return skip('无有效昨收') end
     local next_day = calendar_next_weekday(prev.date)
     while next_day and next_day < day and calendar_is_trading_day(next_day) == false do
         next_day = calendar_next_weekday(next_day)
     end
-    if next_day ~= day then return end
+    if next_day ~= day then return skip('缓存不连续，末日 ' .. prev.date) end
     local errors = {}
     for _, source in ipairs({'sina', 'tencent'}) do
-        if opts.deadline and util_now_ms() >= opts.deadline then break end
+        if opts.deadline and util_now_ms() >= opts.deadline then
+            errors[#errors+1] = '收盘快照预取超时'
+            break
+        end
         local q, why = snapshot_fetch(code, source)
         if q then
             if q.date ~= day or q.updated_at:sub(12,19) < '15:00:00' then
@@ -245,7 +252,7 @@ function g_exports.quote_refresh(code, opts)
                 res.name = all.name or res.name
             end
             if opts.target and merged[#merged].date ~= opts.target then
-                return nil, '行情未更新至 ' .. opts.target
+                return nil, '行情未更新至 ' .. opts.target .. '，最新 ' .. merged[#merged].date
             end
             return { rows = merged, name = res.name, drifted = drifted }
         end
@@ -383,6 +390,7 @@ function g_exports.quote_prefetch(codes, opts)
             out.fetched = out.fetched + 1
             if got.source ~= source then out.recovered = out.recovered + 1 end
         elseif err then
+            cfg_log_warn('prefetch: %s skipped: %s', code, tostring(err))
             out.failed[#out.failed + 1] = { code = code, error = tostring(err) }
         else
             out.cached = out.cached + 1

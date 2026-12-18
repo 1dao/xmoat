@@ -498,7 +498,7 @@ function g_exports.report_problems_brief(problems)
     for _, p in ipairs(problems) do
         local who = p.code and string.format('%s（%s）', p.name or p.code,
             p.kind == 'commodity' and '商品' or p.code) or ''
-        local budget = p.kind == 'scan_prices' and 240 or 150
+        local budget = p.kind == 'scan_prices' and 420 or 150
         L[#L + 1] = string.format('- %s%s：%s', who, PROBLEM[p.kind] or '数据', clip(p.error, budget))
         judged = judged or p.kind == 'prices' or p.kind == 'refresh'
     end
