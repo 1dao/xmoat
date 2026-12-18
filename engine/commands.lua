@@ -910,6 +910,12 @@ local function install_strategy()
         handler = function() return strategy_rules() end,
     })
 
+    api_define({
+        name = 'rotation.rules', method = 'GET', path = '/api/v1/rotation/rules',
+        summary = '内置规则 3、4 的行业信号、个股筛选、排序和预测口径',
+        handler = function() return rotation_rules() end,
+    })
+
     -- The universe/screen params, without breakout's own knobs: shared by the
     -- two subnew commands only (strategy_params above is breakout-shaped).
     local function subnew_universe_params()

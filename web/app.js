@@ -1140,6 +1140,24 @@
     return group;
   }
 
+  function rotationRuleCard(rules, tab) {
+    const rule = rules[tab];
+    return h('section', { class: 'card rotation-guide' },
+      h('h2', { text: '规则说明' }),
+      h('p', { text: rule.summary }),
+      h('details', {},
+        h('summary', { text: '哪些板块会入选？' }),
+        h('p', { text: '满足 A、B、C1 中任一信号即可。多项命中只列一次，A+B 表示两项同时成立。' }),
+        ...rules.signals.map(s => h('p', {}, h('strong', { text: s.label }), '　', s.text)),
+        h('p', { class: 'muted small', text: rules.coverage })),
+      h('p', {}, h('strong', { text: '个股过滤' }), '　', rules.filters),
+      h('p', {}, h('strong', { text: '入选顺序' }), '　', rule.ranking),
+      h('p', { class: 'muted small', text: rules.selection }),
+      h('details', {},
+        h('summary', { text: '如何验证预测效果？' }),
+        h('p', { text: rules.basis })));
+  }
+
   async function renderScreen(token, tab) {
     const entry = BUILTIN_TABS.find(t => t.id === tab);
     const number = entry ? BUILTIN_TABS.indexOf(entry) + 1 : null;
@@ -1147,18 +1165,23 @@
     setView(loading());
     if (entry?.rotation) {
       try {
-        const events = await api('GET', '/api/v1/alerts?limit=500');
+        const [events, rules] = await Promise.all([
+          api('GET', '/api/v1/alerts?limit=500'),
+          api('GET', '/api/v1/rotation/rules'),
+        ]);
         if (stale(token)) return;
         const history = events.filter(e => e.kind === 'rotation' && e.candidate_rules);
         setView(h('h1', { text: `规则${number} · ${entry.rotation}` }), screenTabs(tab),
-          h('p', { class: 'muted', text: '按收盘提醒日期展示，每个行业最多三只。仅显示有板块信号的交易日。' }),
+          rotationRuleCard(rules, tab),
+          h('h2', { text: '历史信号' }),
+          h('p', { class: 'muted', text: '按收盘提醒日期展示，仅列出有板块信号的交易日。' }),
           !history.length ? h('div', { class: 'card empty', text: '暂无符合新版规则的板块提醒。' }) : null,
           ...history.map(e => h('section', { class: 'card' },
             h('h2', { text: e.date }),
             h('p', { class: 'muted', text: e.detail.split('\n')[0] }),
             e.grouping ? h('p', { text: `近${e.grouping.days}日${e.grouping.relative ? '相对' : '原始'}收益相关 ≥ ${e.grouping.threshold} · ${e.grouping.groups} 组 · 未分组 ${e.grouping.unknown} 个${e.grouping.concentrated ? ' · 注意同向集中' : ''}` }) : null,
             ...e.hits.map((hit, i) => h('div', {},
-              h('h3', { text: `${i + 1}. ${hit.industry} · ${hit.rule} · 成交额增幅 ${fmtPct(hit.amount_pct)}` }),
+              h('h3', { text: `${i + 1}. ${hit.industry} · ${hit.rule}${hit.c1 ? ' 首次异动' : ''} · 成交额增幅 ${fmtPct(hit.amount_pct)}` }),
               e.grouping ? h('p', { class: 'muted', text: hit.group_id
                 ? `组${hit.group_id} · ${isNum(hit.correlation) ? '与' + hit.group_leader + '相关 ' + fmtNum(hit.correlation, 2) : '组内成交额增幅第一'}${hit.folded ? ' · 推送中已折叠' : ''}`
                 : '历史不足或收益无波动，未分组' }) : null,

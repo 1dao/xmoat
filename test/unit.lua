@@ -3523,6 +3523,54 @@ local function test_intraday()
     __tdx_set_transport(empty_tdx)
 end
 
+local function test_rotation_first_move()
+    local guide = api_call('rotation.rules')
+    check('rotation guide available before alerts', guide.ok and #guide.data.signals == 3)
+    check('strength guide explains descending returns', guide.data.gainers.ranking:find('从高到低'))
+    check('value guide explains ascending PE', guide.data.low_pe.ranking:find('从低到高'))
+    check('guide distinguishes portfolio from stock outcomes', guide.data.basis:find('信号日占比'))
+    local day = '2026-12-14'
+    local function scan(amount, prior, hotter, flat)
+        local observe, finish = rotation_collect(day)
+        local values = {}
+        for g = 1, 11 do
+            for i = 1, 10 do
+                local rows, code = {}, string.format('%06d', g*100+i)
+                for j = 1, 20 do
+                    local close, vol = 100, 100
+                    if g <= 10 then
+                        if j == 19 then close = 103 end
+                        if j == 20 then close = 107 end
+                    else
+                        if j == 19 then vol = prior end
+                        if j == 20 then
+                            vol = amount
+                            close = flat and 100 or (hotter and 108 or (i == 10 and 117 or 100+i/10))
+                        end
+                    end
+                    rows[j] = { date = util_date_add_days(day, j-20), close = close, amount = vol, turnover = 10 }
+                end
+                values[code] = { pe_ttm = i == 1 and 40 or i }
+                observe({industry = '行业' .. g, code = code}, rows)
+            end
+        end
+        return finish(110, function() return values, day end)
+    end
+    local event = scan(150, 100)
+    local h = event.hits[1]
+    eq('C1 without A/B', h.rule, 'C1')
+    eq('C1 strength excludes overheated', h.gainers[1].code, '001109')
+    eq('C1 value excludes PE40', h.low_pe[1].code, '001102')
+    check('C1 digest has both lists', event.detail:find('首次异动') and event.detail:find('规则3 强势股') and event.detail:find('规则4 低估值股'))
+    eq('C1 below surge threshold', scan(149, 100), nil)
+    eq('C1 excludes leaders', scan(150, 100, true), nil)
+    eq('C1 needs breadth improvement', scan(150, 100, false, true), nil)
+    local overlap = scan(160, 105)
+    eq('A and C1 appear once', #overlap.hits, 1)
+    eq('A preserved', overlap.hits[1].rule, 'A')
+    eq('A also marked C1', overlap.hits[1].c1, true)
+end
+
 local function test_rotation_groups()
     local function scan(relative, cap)
         local day = '2026-12-14'
@@ -3681,6 +3729,7 @@ local function run_all()
     test_intraday()
     test_groups()
     test_rotation()
+    test_rotation_first_move()
     test_rotation_groups()
 end
 

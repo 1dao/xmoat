@@ -1,5 +1,28 @@
 -- A three-session return needs four closes. Keep only the tail while the
 -- stock rules read the market, never a second copy of the full histories.
+-- These rules consume completed rotation alerts, not strategy.scan parameters.
+function g_exports.rotation_rules()
+    return {
+        gainers = {
+            summary = '观察板块活跃后，已经领涨的个股能否延续强势。先筛板块，再从每个板块的合格股票中选三日涨幅最高的 3 只。',
+            ranking = '用当日收盘价与 3 个交易日前的收盘价计算涨跌幅，从高到低排列。没有最低涨幅要求，板块普跌时跌幅较小的股票也可能入选。',
+        },
+        low_pe = {
+            summary = '观察板块活跃后，估值较低的个股能否跟涨。先筛板块，再从每个板块的合格股票中选滚动市盈率最低的 3 只。',
+            ranking = '按当日滚动市盈率（PE TTM）从低到高排列，不要求股价已经上涨。低 PE 仅表示相对当前盈利的价格较低，不能单独证明低估。',
+        },
+        signals = util_json_array({
+            { label = 'A · 放量横盘', text = '行业最近 3 个交易日的成交额逐日增加，行业三日涨跌幅在 −1% 到 +1% 之间。观察交易变活跃、价格尚未明显变化的行业。' },
+            { label = 'B · 逆势放量', text = '同样要求行业成交额连续两次增加，同时全市场成交额连续两次下降。行业三日涨跌幅放宽到 −2% 至 +2%。' },
+            { label = 'C1 · 首次异动', text = '此前 5 个交易日行业成交额的标准差不超过均值的 20%，昨日增幅低于 10%。今日成交额比昨日增加至少 50%，占全市场成交额的比例相对增加至少 30%（例如从 1% 升至 1.3%），上涨家数比昨日多。今日涨跌幅在 ±2% 内，昨日和今日的单日涨幅排名都在前 10 名之外。' },
+        }),
+        coverage = '行业涨跌幅取成分股涨跌幅的中位数。全市场和行业的同期数据覆盖率均须达到 95%，每个行业至少有 10 只有效股票。A/B 用 4 日数据，C1 用 6 日数据。成交额反映交易活跃度，不能据此确认资金净流入。',
+        filters = '滚动市盈率大于 0 且小于 40，三日涨幅不超过 15%，收盘价不超过近 20 日收盘均价的 1.2 倍，当日换手率在 0% 至 20% 之间。缺少必要数据的股票跳过。',
+        selection = '同分时股票代码小的优先，不足 3 只不补齐。两条规则分别排序，同一只股票可同时入选。行业按成交额增幅排序，相关性分组只影响展示。',
+        basis = '收盘后生成观察名单。研究时从次日开盘算到第 2 个交易日收盘，按板块内个股等权、再按板块等权计算。两日胜率指组合收益为正的信号日占比，不代表单只股票的上涨概率。历史测试未扣交易成本，部分时期缺少换手率，结果仅供参考。',
+    }
+end
+
 local function rising(v)
     return v[1] > 0 and v[1] < v[2] and v[2] < v[3]
 end
@@ -100,16 +123,77 @@ local function group_hits(history, hits, day, days, cut, relative, cap)
 end
 
 
+-- C1 uses the five sessions before the signal as its volume baseline.
+-- Keep the original four-close vote independent of this longer window.
+local function first_moves(stocks, groups, dates)
+    local totals, by_name = {0,0,0,0,0,0}, {}
+    for _, s in ipairs(stocks) do
+        local g = groups[s.industry]
+        local b
+        if g then
+            b = by_name[s.industry] or { amount = {0,0,0,0,0,0}, count = 0,
+                                         moves = {{},{}}, up = {0,0} }
+            by_name[s.industry] = b
+        end
+        local complete = true
+        for i, date in ipairs(dates) do
+            local row = s[date]
+            if row then
+                totals[i] = totals[i] + row.amount
+                if b then b.amount[i] = b.amount[i] + row.amount end
+            else
+                complete = false
+            end
+        end
+        if b and complete then
+            b.count = b.count + 1
+            for j = 1, 2 do
+                local ret = s[dates[j+4]].close / s[dates[j+3]].close - 1
+                table.insert(b.moves[j], ret)
+                if ret > 0 then b.up[j] = b.up[j] + 1 end
+            end
+        end
+    end
+    local names = {}
+    for name, b in pairs(by_name) do
+        if b.count >= 10 and b.count >= groups[name].total * .95 then
+            names[#names+1] = name
+            b.ret = {median(b.moves[1]), median(b.moves[2])}
+        end
+    end
+    if #names <= 10 then return end
+    for j = 1, 2 do
+        table.sort(names, function(a, b)
+            local x, y = by_name[a].ret[j], by_name[b].ret[j]
+            if x == y then return a < b end
+            return x > y
+        end)
+        for i = 1, 10 do by_name[names[i]].hot = true end
+    end
+    for _, name in ipairs(names) do
+        local b = by_name[name]
+        local v = b.amount
+        if not b.hot and math.abs(b.ret[2]) <= .02 + 1e-12 and b.up[2] > b.up[1]
+            and v[5] < 1.1*v[4] and v[6] >= 1.5*v[5]
+            and v[6]*totals[5] >= 1.3*v[5]*totals[6] then
+            local mean, variance = 0, 0
+            for i = 1, 5 do mean = mean + v[i]/5 end
+            for i = 1, 5 do variance = variance + (v[i]-mean)^2/5 end
+            if variance <= (.2*mean)^2 then groups[name].c1 = true end
+        end
+    end
+end
+
 local function hit(name, group, market)
     local v, r = group.amount, group.returns
-    if #r < 10 or #r < group.total * 0.95 or not rising(v) then return end
+    if #r < 10 or #r < group.total * 0.95 then return end
     local change = median(r)
     -- A rising numerator and falling positive denominator also imply a
     -- rising share. Check both intervals, not just the two endpoints.
-    local a = math.abs(change) <= 1 + 1e-9
-    local b = math.abs(change) <= 2 + 1e-9 and market[1] > market[2] and market[2] > market[3]
-    if not (a or b) then return end
-    return { industry = name, rule = a and (b and 'A+B' or 'A') or 'B',
+    local a = rising(v) and math.abs(change) <= 1 + 1e-9
+    local b = rising(v) and math.abs(change) <= 2 + 1e-9 and market[1] > market[2] and market[2] > market[3]
+    if not (a or b or group.c1) then return end
+    return { industry = name, rule = a and (b and 'A+B' or 'A') or (b and 'B' or 'C1'), c1 = group.c1,
              change_pct = change, amount_pct = (v[3] / v[1] - 1) * 100, stocks = #r }
 end
 
@@ -152,12 +236,13 @@ function g_exports.rotation_collect(day, opts)
     if relative == nil then relative = cfg_bool('ROTATION_CORR_RELATIVE', true) end
     local history = {}
     local stocks, votes, window, best = {}, {}, nil, 0
+    local long_votes, six, coverage = {}, nil, 0
     local function observe(item, bars)
         local tail = { industry = item.industry, code = item.code, name = item.name }
         stocks[#stocks + 1] = tail
         if not bars then return end
         collect_history(history, item.industry, bars, day, days)
-        for i = math.max(1, #bars - 3), #bars do
+        for i = math.max(1, #bars - 5), #bars do
             local row = bars[i]
             if row.date and (util_num(row.amount) or 0) > 0 and (util_num(row.close) or 0) > 0 then
                 tail[row.date] = row
@@ -181,6 +266,12 @@ function g_exports.rotation_collect(day, opts)
             local key = table.concat(dates, ',')
             votes[key] = (votes[key] or 0) + 1
             if votes[key] > best then best, window = votes[key], dates end
+            if n >= 6 and tail[bars[n-5].date] and tail[bars[n-4].date] then
+                local all = {bars[n-5].date, bars[n-4].date, table.unpack(dates)}
+                local id = table.concat(all, ',')
+                long_votes[id] = (long_votes[id] or 0) + 1
+                if long_votes[id] > coverage then coverage, six = long_votes[id], all end
+            end
         end
     end
 
@@ -216,6 +307,7 @@ function g_exports.rotation_collect(day, opts)
                 end
             end
         end
+        if coverage >= total * .95 then first_moves(stocks, groups, six) end
         local hits = {}
         for name, g in pairs(groups) do
             local h = hit(name, g, market)
@@ -261,7 +353,7 @@ function g_exports.rotation_collect(day, opts)
             local label = h.group_id and ('组' .. h.group_id) or '未分组'
             if h.correlation then label = label .. string.format(' 同%s %.2f', h.group_leader, h.correlation) end
             lines[#lines + 1] = string.format('%d. %s %s 涨跌%+.2f%% 额%+.1f%% [%s]',
-                rank, h.rule, h.industry, h.change_pct, h.amount_pct, label)
+                rank, h.rule .. (h.c1 and ' 首次异动' or ''), h.industry, h.change_pct, h.amount_pct, label)
             if h.folded then
                 lines[#lines+1] = '同组名单已折叠，详见网页'
             else
@@ -274,7 +366,7 @@ function g_exports.rotation_collect(day, opts)
         end
         return { id = 'rotation:' .. day, kind = 'rotation', code = 'rotation', name = '资金潜伏',
                  date = day, hits = hits, grouping = grouping, pe_date = day, candidate_rules = true, skipped = skipped,
-                 title = string.format('%s 放量横盘 %d 个行业（A 普通 / B 逆势）', day, #hits),
+                 title = string.format('%s 板块信号 %d 个行业（A 普通 / B 逆势 / C1 首次异动）', day, #hits),
                  detail = table.concat(lines, '\n') }
     end
     return observe, finish

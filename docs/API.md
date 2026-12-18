@@ -74,6 +74,7 @@
 | `groups.regions` | `GET /api/v1/groups/regions` | `refresh?`，`offline?` | 地域归属（31 个地域板块，约 5500 只），缓存 30 天 |
 | `strategy.scan` | `GET /api/v1/strategy/scan` | `rule?`，`ma_days?` 或 `ma_weeks?`，`flat_lookback?` 或 `flat_weeks?`，`above_pct?`，`flat_max?`，`days?`，`cooldown?`，`record?`，`codes?` / `universe?` / `limit?` | `Scan`：最近 `days` 个交易日里首次突破的股票 |
 | `strategy.rules` | `GET /api/v1/strategy/rules` | — | `Rule[]`：内置规则及其参数，默认值来自配置 |
+| `rotation.rules` | `GET /api/v1/rotation/rules` | — | `RotationRules`：规则 3、4 的说明，不触发扫描或推送 |
 | `subnew.scan` | `GET /api/v1/subnew/scan` | `list_window?`，`drop?`，`days?`，`record?`，`codes?` / `universe?` / `limit?` | `SubnewScan`：上市 `list_window` 个交易日内、相对首日开盘价跌了 `drop%` 以上的股票 |
 | `subnew.backtest` | `GET /api/v1/subnew/backtest` | `list_window?`（逗号分隔），`drop?`（逗号分隔），`horizon?`，`cooldown?`，`objective?`，`min_entries?`，`codes?` / `universe?` / `limit?` | `Sweep`：网格回测（上市天数 × 跌幅），和"买同一批次新股但不要求它跌"的基准比 |
 | `signals.list` | `GET /api/v1/signals` | `days?`（默认 30，按信号日），`limit?`（默认 500），`rule?`（breakout/subnew；不给就混在一起），`first_only?`（默认 false，启用后在日期窗口内按规则和股票取最早加入记录，按加入序号倒序，再应用 limit，total 为分组后总数） | `SignalList`：内置规则的信号记录与之后的涨幅 |
@@ -429,6 +430,13 @@ type MarketList = {
           st?: true, close?: number, market_cap?: number }[],
 }
 
+type RotationRules = {
+  gainers: { summary: string, ranking: string }, // 规则 3
+  low_pe: { summary: string, ranking: string },  // 规则 4
+  signals: { label: string, text: string }[],    // A、B、C1
+  coverage: string, filters: string, selection: string, basis: string,
+}
+
 type Rule = {
   id: 'breakout',                           // strategy.scan 的 rule
   version: number,                          // 规则定义的版本；客户端存下的参数版本不同就作废
@@ -639,7 +647,11 @@ type Alert = {
   skipped?: number, // 因数据不足跳过的候选股数
   grouping?: { days: number, threshold: number, relative: boolean, cap: number,
                groups: number, unknown: number, shown: number, concentrated: boolean },
-  hits?: { industry: string, rule: 'A' | 'B' | 'A+B', change_pct: number, amount_pct: number, stocks: number,
+  hits?: { industry: string, rule: 'A' | 'B' | 'A+B' | 'C1', c1?: boolean, change_pct: number, amount_pct: number, stocks: number,
+           // c1=true 表示首次异动，同时命中 A/B 时保留原 rule，只生成一份规则 3、4 名单。
+           // 全市场和行业六日覆盖均 ≥95%，行业至少 10 只。前五日成交额变异系数 ≤20%，
+           // 昨日增幅 <10%，今日增幅 ≥50%，成交额市场占比相对增长 ≥30%，上涨家数增加。
+           // 两日行业单日涨幅中位数均未进前十，今日绝对值 ≤2%。下列涨幅仍为三日口径。
            // 编号从 1 开始，仅在本次提醒内有效。组首不带 correlation，未分组行业没有组字段。
            // folded 仅折叠推送中的候选名单，结构化数据仍保留。
            group_id?: number, group_leader?: string, correlation?: number, folded?: boolean,

@@ -178,6 +178,8 @@ input:focus-visible, select:focus-visible { outline-offset: 0; }
 .card-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
 .card-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
 .card-head .spacer { flex: 1; }
+.rotation-guide p { margin: 10px 0; line-height: 1.7; }
+.rotation-guide summary { cursor: pointer; font-weight: 600; padding: 5px 0; }
 
 .muted { color: var(--muted); }
 .mt { margin-top: 12px; }
