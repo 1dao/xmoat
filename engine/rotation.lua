@@ -17,7 +17,7 @@ function g_exports.rotation_rules()
         }),
         coverage = '行业涨跌幅取成分股涨跌幅的中位数。全市场和行业的同期数据覆盖率均须达到 95%，每个行业至少有 10 只有效股票。A/B 用 4 日数据，C1 用 6 日数据。成交额反映交易活跃度，不能据此确认资金净流入。',
         filters = '滚动市盈率大于 0 且小于 40，三日涨幅不超过 15%，收盘价不超过近 20 日收盘均价的 1.2 倍，当日换手率在 0% 至 20% 之间。缺少必要数据的股票跳过。',
-        selection = '近20个交易日（含当日）A/B 命中至少两天标记反复潜伏，同日 A+B 只计一次，C1 单独命中不计。标记不改变名单。同分时股票代码小的优先，不足 3 只不补齐。两条规则分别排序，同一只股票可同时入选。行业按成交额增幅排序，相关性分组只影响展示。',
+        selection = '近20个交易日（含当日）A/B 命中至少两天标记反复潜伏，同日 A+B 只计一次，C1 单独命中不计。若20日数据完整，今天恰好第二次命中，且距首次命中 2～7 个交易日，额外标记 C2 间隔潜伏。C2 仅供观察，不改变名单或排序。同分时股票代码小的优先，不足 3 只不补齐。两条规则分别排序，同一只股票可同时入选。行业按成交额增幅排序，相关性分组只影响展示。',
         basis = '收盘后生成观察名单。研究时从次日开盘算到第 2 个交易日收盘，按板块内个股等权、再按板块等权计算。两日胜率指组合收益为正的信号日占比，不代表单只股票的上涨概率。历史测试未扣交易成本，部分时期缺少换手率，结果仅供参考。',
     }
 end
@@ -348,6 +348,7 @@ function g_exports.rotation_collect(day, opts)
         for _, h in ipairs(hits) do
             local b = summary[h.industry]
             if b then h.latent_count, h.latent_last = b.count, b.last end
+            if b and b.c2 then h.c2 = b.c2 end
         end
         if opts.capture then
             local ok, err = pcall(opts.capture, day, summary, sessions)
@@ -373,7 +374,10 @@ function g_exports.rotation_collect(day, opts)
             if h.correlation then label = label .. string.format(' 同%s %.2f', h.group_leader, h.correlation) end
             lines[#lines + 1] = string.format('%d. %s %s 涨跌%+.2f%% 额%+.1f%% [%s]',
                 rank, h.rule .. (h.c1 and ' 首次异动' or ''), h.industry, h.change_pct, h.amount_pct, label)
-            if h.latent_count and h.latent_count >= 2 then
+            if h.c2 then
+                lines[#lines+1] = string.format('C2 间隔潜伏 · %s → %s，间隔%d个交易日',
+                    h.c2.first, h.latent_last, h.c2.gap)
+            elseif h.latent_count and h.latent_count >= 2 then
                 lines[#lines+1] = string.format('近20日潜伏%d次，最近 %s', h.latent_count, h.latent_last)
             end
             if h.folded then
@@ -409,7 +413,7 @@ function g_exports.rotation_history(stocks, groups, day, total)
     while #dates > 23 do table.remove(dates, 1) end
     local n = #dates
     if n < 4 or dates[n] ~= day then return boards end
-    local buckets, market, horizons = {}, {}, {2,5}
+    local buckets, market, horizons, first = {}, {}, {2,5}, {}
     for name, g in pairs(groups) do
         if #g.returns >= 10 and #g.returns >= g.total*.95 then
             buckets[name] = {}
@@ -458,6 +462,15 @@ function g_exports.rotation_history(stocks, groups, day, total)
                     b.amount = {series[i-2].volume,series[i-1].volume,b.volume}
                     if hit(name,b,{market[i-2],market[i-1],market[i]}) then
                         board.count, board.last = board.count+1, date
+                        -- A partial window could conceal a third hit. Count sessions,
+                        -- including neither weekend gaps nor a second vote for A+B.
+                        if board.count == 1 then first[name] = i end
+                        if i == n and board.coverage == 20 and board.count == 2 then
+                            local gap = i - first[name]
+                            if gap >= 2 and gap <= 7 then
+                                board.c2 = { first = dates[first[name]], gap = gap }
+                            end
+                        end
                         if i>n-10 then board.recent = board.recent+1 end
                     end
                 end

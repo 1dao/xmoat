@@ -666,6 +666,7 @@ type Alert = {
   grouping?: { days: number, threshold: number, relative: boolean, cap: number,
                groups: number, unknown: number, shown: number, concentrated: boolean },
   hits?: { industry: string, rule: 'A' | 'B' | 'A+B' | 'C1', c1?: boolean, latent_count?: number, latent_last?: string, change_pct: number, amount_pct: number, stocks: number,
+           c2?: { first: string, gap: number }, // 完整20日内今日恰好第二次命中 A/B，首次日期至 latent_last 相隔 2–7 个交易日。仅观察。
            // c1=true 表示首次异动，同时命中 A/B 时保留原 rule，只生成一份规则 3、4 名单。
            // 全市场和行业六日覆盖均 ≥95%，行业至少 10 只。前五日成交额变异系数 ≤20%，
            // 昨日增幅 <10%，今日增幅 ≥50%，成交额市场占比相对增长 ≥30%，上涨家数增加。

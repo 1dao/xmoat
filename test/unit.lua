@@ -3695,6 +3695,42 @@ local function test_rotation()
     __net_set_transport(nil)
 end
 
+local function test_rotation_spacing()
+    local day = '2026-12-14'
+    local function scan(gap, short, third)
+        local observe, finish = rotation_collect(day)
+        for i = 1, 10 do
+            local bars = {}
+            for ago = short and 21 or 22, 0, -1 do
+                -- A Monday signal follows Friday and Thursday. For gap 2 the
+                -- intervening rising volume fails A on its three-day return.
+                local volume = 100
+                for _, offset in ipairs({gap, 0, third and 14 or 99}) do
+                    if ago == offset+1 then volume = volume+10 end
+                    if ago == offset then volume = volume+20 end
+                end
+                if gap <= 2 and ago <= gap+1 then volume = 150-ago*10 end
+                bars[#bars+1] = {date=util_date_add_days(day,-ago-2*((ago+4)//5)),
+                    close=gap==2 and ago==4 and 110 or 100, amount=volume, turnover=5}
+            end
+            observe({industry='测试行业',code=string.format('%06d',i)},bars)
+        end
+        return finish(10,function() return {['000001']={pe_ttm=10}},day end)
+    end
+    local event = scan(2)
+    local h = event.hits[1]
+    eq('C2 counts trading sessions',h.c2.gap,2)
+    eq('C2 first date',h.c2.first,'2026-12-10')
+    eq('C2 retains A',h.rule,'A')
+    eq('C2 retains shortlist',h.low_pe[1].code,'000001')
+    check('C2 in digest',event.detail:find('C2 间隔潜伏',1,true))
+    eq('C2 inclusive upper limit',scan(7).hits[1].c2.gap,7)
+    eq('C2 excludes adjacent sessions',scan(1).hits[1].c2,nil)
+    eq('C2 excludes long gaps',scan(8).hits[1].c2,nil)
+    eq('C2 needs full coverage',scan(7,true).hits[1].c2,nil)
+    eq('C2 excludes third hit',scan(7,false,true).hits[1].c2,nil)
+end
+
 local function test_policy_watch()
     local day='2030-06-10'
     local observe,finish=rotation_collect(day,{ capture=policy_capture })
@@ -3804,6 +3840,7 @@ local function run_all()
     test_rotation()
     test_rotation_first_move()
     test_rotation_groups()
+    test_rotation_spacing()
     test_policy_watch()
 end
 

@@ -1223,7 +1223,9 @@
               e.grouping ? h('p', { class: 'muted', text: hit.group_id
                 ? `组${hit.group_id} · ${isNum(hit.correlation) ? '与' + hit.group_leader + '相关 ' + fmtNum(hit.correlation, 2) : '组内成交额增幅第一'}${hit.folded ? ' · 推送中已折叠' : ''}`
                 : '历史不足或收益无波动，未分组' }) : null,
-              hit.latent_count >= 2 ? h('p', { text: '反复潜伏 · 近20日 ' + hit.latent_count + ' 次 · 最近 ' + hit.latent_last }) : null,
+              hit.c2 ? h('p', {}, h('strong', { text: 'C2 间隔潜伏' }),
+                ` · ${hit.c2.first} → ${hit.latent_last} · 间隔 ${hit.c2.gap} 个交易日`)
+                : hit.latent_count >= 2 ? h('p', { text: '反复潜伏 · 近20日 ' + hit.latent_count + ' 次 · 最近 ' + hit.latent_last }) : null,
               hit[tab].length ? hit[tab].map(s => h('p', {},
                 h('a', { href: '#/stock/' + s.code, text: s.name + ' ' + s.code }),
                 ` · 三日 ${fmtPct(s.change_pct, 2)} · PE ${fmtNum(s.pe_ttm, 2)} · MA20 乖离 ${fmtPct(s.ma20_bias_pct)} · 换手 ${fmtPct(s.turnover)}`))
