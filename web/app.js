@@ -305,7 +305,8 @@
       ...[['manual', '手动自选', '#/'], ['subnew', '内置规则1（次新股）', '#/watch/subnew'],
         ['breakout', '内置规则2（横盘周线突破）', '#/watch/breakout'],
         ['gainers', '内置规则3（板块强势股）', '#/screen/rules/3'],
-        ['low_pe', '内置规则4（板块低估值股）', '#/screen/rules/4']].map(([id, label, href]) =>
+        ['low_pe', '内置规则4（板块低估值股）', '#/screen/rules/4'],
+        ['policy', '内置规则5（国家政策）', '#/screen/rules/5']].map(([id, label, href]) =>
         h('a', { href, text: label, 'aria-current': id === selected ? 'page' : 'false' })));
   }
 
@@ -1126,6 +1127,7 @@
     { id: 'breakout', render: (token, rules, n) => ruleCard(rules.find(r => r.id === 'breakout'), token, n) },
     { id: 'gainers', rotation: '板块强势股 · 三日涨幅降序' },
     { id: 'low_pe', rotation: '板块低估值股 · 滚动市盈率升序' },
+    { id: 'policy' },
   ];
 
   // Each has its own address, so a reload stays on the same one.
@@ -1138,6 +1140,24 @@
         onclick: () => { if (location.hash !== hash) location.hash = hash; } }));
     }
     return group;
+  }
+
+  function policyCard(item) {
+    const link = /^https:\/\/www\.(ndrc\.)?gov\.cn\//.test(item.url);
+    return h('section', { class: 'card' },
+      h('h2', { text: item.grade + '级 · ' + item.title }),
+      h('p', { class: 'muted small' }, item.source + ' · 发布 ' + item.date + ' · 首次采集 ' + item.first_seen,
+        link ? h('a', { href: item.url, target: '_blank', rel: 'noopener noreferrer', text: ' 查看原文 ↗' }) : null),
+      h('p', { text: '信号日 ' + item.signal_day + ' · 行情截至 ' + item.market_day }),
+      ...item.hits.map(b => h('div', {},
+        h('h3', { text: b.grade + '级 · ' + b.industry + ' · ' + b.reason + (b.c1 ? ' · 首次异动' : '') + (b.hot ? ' · 偏热' : '') }),
+        h('p', { text: '三日 ' + fmtPct(b.change_pct) + ' · 潜伏 ' + b.count + ' 次（有效 ' + b.coverage + '/20 日）' + (b.last ? ' · 最近 ' + b.last : '') }),
+        ...[['gainers', '规则3 强势股'], ['low_pe', '规则4 低估值股']].map(([k, label]) =>
+          b[k] ? h('p', {}, label + '　', ...(b[k].length ? b[k].map(s => h('a', {
+            href: '#/stock/' + s.code, text: s.name + ' ' + s.code + ' · PE ' + fmtNum(s.pe_ttm, 2) + '　'
+          })) : ['无符合条件的股票'])) : null),
+        b.skipped ? h('p', { class: 'muted small', text: '缺少数据，跳过 ' + b.skipped + ' 只' }) : null,
+        h('p', { class: 'muted small', text: '首日排名 ' + (b.rank || '—') + ' · 两日 ' + fmtPct(b.r2) + ' · 五日 ' + fmtPct(b.r5) }))));
   }
 
   function rotationRuleCard(rules, tab) {
@@ -1163,6 +1183,24 @@
     const number = entry ? BUILTIN_TABS.indexOf(entry) + 1 : null;
     document.title = (entry ? `内置规则${number}` : '筛选') + ' · xmoat';
     setView(loading());
+    if (tab === 'policy') {
+      try {
+        const data = await api('GET', '/api/v1/policy');
+        if (stale(token)) return;
+        setView(h('h1', { text: '规则5 · 国家政策驱动' }), screenTabs(tab),
+          h('section', { class: 'card rotation-guide' },
+            h('h2', { text: '规则说明' }),
+            h('p', { text: '按中国政府网、国家发改委的政策标题匹配行业。北京时间 20:00 和工作日 08:30 查新，09:00 优先推送。没有匹配政策时不推送。' }),
+            h('p', { text: 'S 级为近 20 个交易日至少两天命中 A/B，A 级为近 10 日命中 A/B 或最新收盘出现 C1。B 级只观察直接相关行业，C 级间接关联仅在网页展示。' }),
+            h('p', { text: 'S、A 级各行业取三日涨幅最高和滚动 PE 最低的各 3 只。' + data.filters }),
+            h('p', { class: 'muted small', text: '分级表示观察顺序。偏热表示当日行业涨幅前十或三日涨幅超过 2%，仅作提示。标题关联可能有误，请核对原文。跟踪从信号日起首个交易日的行业排名，以及该日开盘到第 2、5 日收盘的行业等权毛收益。' }),
+            h('p', { text: data.enabled ? '最近采集（北京时间） ' + (data.last_check || '等待首次采集') : '自动采集未启用' }),
+            data.warning ? h('p', { text: data.warning }) : null),
+          !data.items.length ? h('div', { class: 'card empty', text: '暂无匹配的国家政策。' }) : null,
+          ...data.items.map(policyCard));
+      } catch (e) { if (!stale(token)) setView(errorCard(e, route)); }
+      return;
+    }
     if (entry?.rotation) {
       try {
         const [events, rules] = await Promise.all([
@@ -1185,6 +1223,7 @@
               e.grouping ? h('p', { class: 'muted', text: hit.group_id
                 ? `组${hit.group_id} · ${isNum(hit.correlation) ? '与' + hit.group_leader + '相关 ' + fmtNum(hit.correlation, 2) : '组内成交额增幅第一'}${hit.folded ? ' · 推送中已折叠' : ''}`
                 : '历史不足或收益无波动，未分组' }) : null,
+              hit.latent_count >= 2 ? h('p', { text: '反复潜伏 · 近20日 ' + hit.latent_count + ' 次 · 最近 ' + hit.latent_last }) : null,
               hit[tab].length ? hit[tab].map(s => h('p', {},
                 h('a', { href: '#/stock/' + s.code, text: s.name + ' ' + s.code }),
                 ` · 三日 ${fmtPct(s.change_pct, 2)} · PE ${fmtNum(s.pe_ttm, 2)} · MA20 乖离 ${fmtPct(s.ma20_bias_pct)} · 换手 ${fmtPct(s.turnover)}`))
@@ -1863,6 +1902,7 @@
     intraday_t: { icon: '⏱', label: '盘中' },
     intraday_data: { icon: '⚠', label: '盘中行情' },
     commodity: { icon: '📈', label: '商品' },
+    policy: { icon: '📋', label: '国家政策' },
     rotation: { icon: '📊', label: '板块' },
   };
   const PUSHED = { true: '已推送', false: '待推送', skipped: '未配置推送', failed: '推送失败' };
@@ -1873,7 +1913,8 @@
     const icon = e.kind === 'check' ? (e.status === 'warn' ? '⚠️' : '✅')
       : e.kind === 'commodity' ? (e.dir === 'down' ? '📉' : '📈') : kind.icon;
     // A commodity's code is xmoat's own id, not a stock: it links to its page.
-    const who = e.kind === 'rotation' ? h('span', { class: 'who', text: e.name })
+    const who = e.kind === 'policy' ? h('a', { class: 'who', href: '#/screen/rules/5', text: e.name })
+      : e.kind === 'rotation' ? h('span', { class: 'who', text: e.name })
       : e.kind === 'commodity'
       ? h('a', { class: 'who', href: '#/commodities', text: e.name || e.code })
       : h('a', { class: 'who', href: '#/stock/' + e.code, text: `${e.name || ''} ${e.code}` });

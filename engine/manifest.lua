@@ -49,6 +49,7 @@ return {
     'engine/commodity.lua',  -- commodity_* gold, futures, memory chips: watched for a turn
     'engine/news.lua',       -- news_*      optional, untrusted search evidence
     'engine/insight.lua',    -- insight_*   facts in, a checked reading out
+    'engine/policy.lua',     -- policy_* national policy watch
     'engine/schedule.lua',   -- schedule_*  the daily check (started by a host)
     'engine/api.lua',        -- api_*       the command registry
     'engine/commands.lua',   -- commands_*  every command

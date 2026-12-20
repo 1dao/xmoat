@@ -3332,7 +3332,7 @@ local DATA = 'tmp/unit-data'
 local function clean()
     for _, f in ipairs({ 'watchlist.json', 'alerts.json', 'state.json', 'stocks/600519.json',
                          'stocks/000001.json', 'stocks/609999.json', 'insights/600519.json', 'news/600519.json',
-                         'market.json', 'signals.json', 'quotes/600001.json', 'quotes/300002.json',
+                         'policy.json', 'policy_boards.json', 'market.json', 'signals.json', 'quotes/600001.json', 'quotes/300002.json',
                          'quotes/300003.json', 'commodities.json', 'commodities/em.113.aum.json',
                          'commodities/dxs.dram.475.json', 'commodities/dxs.dram.1.json',
                          'commodities/dxc.dram.478.json' }) do
@@ -3695,6 +3695,72 @@ local function test_rotation()
     __net_set_transport(nil)
 end
 
+local function test_policy_watch()
+    local day='2030-06-10'
+    local observe,finish=rotation_collect(day,{ capture=policy_capture })
+    for i=1,10 do
+        local bars={}
+        for j=1,23 do
+            bars[j]={date=util_date_add_days(day,j-23),open=100,close=100,amount=100+j,turnover=5}
+        end
+        observe({industry='电网设备',code=string.format('%06d',i)},bars)
+    end
+    local function values() return {['000001']={pe_ttm=8},['000002']={pe_ttm=40}},day end
+    local rotation=finish(10,values)
+    eq('20 session A/B replay',rotation.hits[1].latent_count,20)
+    local snap=store_load('policy_boards')
+    local title='关于印发《新型电力系统建设规划》的通知'
+    local gov='[{"TITLE":"'..title..'","DOCRELPUBTIME":"'..day..'","URL":"https://www.gov.cn/zhengce/content/203006/content_123.htm"}]'
+    local html='<a href="./203006/t20300610_123.html" target="_blank" title="'..title..'(发改能源〔2030〕1号)">'
+    local row=policy_parse(1,gov)[1]
+    eq('policy identity across publishers',policy_parse(2,html)[1].id,row.id)
+    eq('ignore external policy links',#policy_parse(1,gov:gsub('www.gov.cn','example.com')),0)
+    local item,event=policy_build(row,snap,day,values)
+    eq('repeat gets S',item.grade,'S')
+    eq('policy keeps PE boundary',#item.hits[1].low_pe,1)
+    eq('policy strength also shown',item.hits[1].gainers[1].code,'000001')
+    check('policy push carries link',event.detail:find(row.url,1,true))
+    local b=snap.boards['电网设备']
+    b.count,b.recent,b.c1=0,0,true
+    eq('C1 gets A',policy_build(row,snap,day,values).grade,'A')
+    b.c1=nil
+    eq('no signal gets B',policy_build(row,snap,day,values).grade,'B')
+    local indirect,quiet=policy_build({title='推进储能发展',id='test',date=day,source='test',url='url'},
+        {day=day,boards={['工业金属']=b}},day,values)
+    eq('indirect gets C',indirect.grade,'C')
+    eq('C stays off push',quiet,nil)
+    b.moves={[day]={rank=4},d2={r2=2},d5={r5=-1}}
+    policy_track({item},snap.boards,{day,'d2','d3','d4','d5'})
+    eq('policy next rank',item.hits[1].rank,4)
+    eq('policy two sessions',item.hits[1].r2,2)
+    eq('policy five sessions',item.hits[1].r5,-1)
+    b.moves=nil
+    store_save('policy_boards',snap)
+    local sends,body=0,nil
+    __notify_set_channels({{kind='wecom',name='test',conf={url='https://wecom.test/send'}}})
+    __net_set_transport(function(url,opts)
+        if opts.method=='POST' then
+            sends=sends+1
+            body=util_json_decode(opts.body).markdown.content
+            return {status=200,body='{"errcode":0}'}
+        end
+        return {status=200,body=url:find('ndrc',1,true) and html or gov}
+    end)
+    policy_run({date=day,hm='20:00'},'20:00')
+    eq('evening only queues',sends,0)
+    alerts_record({{id='before-policy',date=day,kind='rotation',name='普通板块',code='rotation',title='普通板块测试',detail='测试'}})
+    local nextday={date='2030-06-11',hm='09:00'}
+    policy_run(nextday,'09:00')
+    policy_run(nextday,'09:00')
+    eq('single morning digest',sends,1)
+    local first,other=body:find('规则5',1,true),body:find('普通板块测试',1,true)
+    check('policy precedes other pending alerts',first and other and first<other,body)
+    eq('policy history independent of alert log',#api_call('policy.list').data.items,1)
+    __notify_set_channels(nil)
+    __net_set_transport(nil)
+end
+
+
 local function run_all()
     test_modules()
     test_json()
@@ -3738,6 +3804,7 @@ local function run_all()
     test_rotation()
     test_rotation_first_move()
     test_rotation_groups()
+    test_policy_watch()
 end
 
 return {

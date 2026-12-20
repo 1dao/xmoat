@@ -911,6 +911,12 @@ local function install_strategy()
     })
 
     api_define({
+        name = 'policy.list', method = 'GET', path = '/api/v1/policy',
+        summary = '规则5国家政策、板块分级、候选和跟踪结果',
+        handler = function() return policy_list() end,
+    })
+
+    api_define({
         name = 'rotation.rules', method = 'GET', path = '/api/v1/rotation/rules',
         summary = '内置规则 3、4 的行业信号、个股筛选、排序和预测口径',
         handler = function() return rotation_rules() end,

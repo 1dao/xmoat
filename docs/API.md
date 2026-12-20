@@ -74,6 +74,7 @@
 | `groups.regions` | `GET /api/v1/groups/regions` | `refresh?`，`offline?` | 地域归属（31 个地域板块，约 5500 只），缓存 30 天 |
 | `strategy.scan` | `GET /api/v1/strategy/scan` | `rule?`，`ma_days?` 或 `ma_weeks?`，`flat_lookback?` 或 `flat_weeks?`，`above_pct?`，`flat_max?`，`days?`，`cooldown?`，`record?`，`codes?` / `universe?` / `limit?` | `Scan`：最近 `days` 个交易日里首次突破的股票 |
 | `strategy.rules` | `GET /api/v1/strategy/rules` | — | `Rule[]`：内置规则及其参数，默认值来自配置 |
+| `policy.list` | `GET /api/v1/policy` | — | `PolicyWatch` 规则 5 本地历史，读取不会触发采集或推送 |
 | `rotation.rules` | `GET /api/v1/rotation/rules` | — | `RotationRules`：规则 3、4 的说明，不触发扫描或推送 |
 | `subnew.scan` | `GET /api/v1/subnew/scan` | `list_window?`，`drop?`，`days?`，`record?`，`codes?` / `universe?` / `limit?` | `SubnewScan`：上市 `list_window` 个交易日内、相对首日开盘价跌了 `drop%` 以上的股票 |
 | `subnew.backtest` | `GET /api/v1/subnew/backtest` | `list_window?`（逗号分隔），`drop?`（逗号分隔），`horizon?`，`cooldown?`，`objective?`，`min_entries?`，`codes?` / `universe?` / `limit?` | `Sweep`：网格回测（上市天数 × 跌幅），和"买同一批次新股但不要求它跌"的基准比 |
@@ -430,6 +431,22 @@ type MarketList = {
           st?: true, close?: number, market_cap?: number }[],
 }
 
+type PolicyWatch = {
+  enabled: boolean, filters: string, last_check?: string, warning?: string,
+  items: { id: string, title: string, url: string, source: string,
+    date: string, first_seen: string, signal_day: string, market_day: string,
+    grade: 'S' | 'A' | 'B' | 'C',
+    hits: { industry: string, grade: 'S' | 'A' | 'B' | 'C', reason: string,
+      count: number, coverage: number, last?: string, c1?: boolean, hot: boolean,
+      change_pct: number, skipped?: number, rank?: number, r2?: number, r5?: number,
+      gainers?: PolicyStock[], low_pe?: PolicyStock[] }[] }[],
+}
+type PolicyStock = { code: string, name: string, change_pct: number, pe_ttm: number,
+                     ma20_bias_pct: number, turnover: number }
+// date 为来源发布日期，first_seen 和 last_check 为北京时间。signal_day 为早间观察日期，
+// market_day 为计算信号所用的收盘日期。行业 rank、r2、r5 见 METRICS，尚未观测时省略。
+// count 是近 20 日 A/B 命中日数，coverage 是其中有效日数，last 为最近命中日。
+
 type RotationRules = {
   gainers: { summary: string, ranking: string }, // 规则 3
   low_pe: { summary: string, ranking: string },  // 规则 4
@@ -640,14 +657,15 @@ type Alert = {
   id: string,                               // 由股票和变化内容决定，同一变化只记一次
   seq: number,                              // 单调递增，用于 after_seq 轮询
   code: string, name: string,
-  kind: 'report' | 'dividend' | 'band' | 'percentile' | 'check' | 'level' | 'trend' | 'commodity' | 'intraday_t' | 'intraday_data' | 'rotation',
+  kind: 'report' | 'dividend' | 'band' | 'percentile' | 'check' | 'level' | 'trend' | 'commodity' | 'intraday_t' | 'intraday_data' | 'rotation' | 'policy',
+  grade?: 'S' | 'A' | 'B', // policy 提醒，完整名单由 policy.list 返回
   // rotation 为收盘后的行业汇总，code='rotation'，date 为信号日。通过无 code 过滤的 alerts.list 获取。
   pe_date?: string, // rotation 的 PE_TTM 快照日期，新版名单只使用信号日数据，旧记录可能使用历史快照
   candidate_rules?: boolean, // true 表示已应用规则 3、4 的共同过滤，旧记录没有此字段
   skipped?: number, // 因数据不足跳过的候选股数
   grouping?: { days: number, threshold: number, relative: boolean, cap: number,
                groups: number, unknown: number, shown: number, concentrated: boolean },
-  hits?: { industry: string, rule: 'A' | 'B' | 'A+B' | 'C1', c1?: boolean, change_pct: number, amount_pct: number, stocks: number,
+  hits?: { industry: string, rule: 'A' | 'B' | 'A+B' | 'C1', c1?: boolean, latent_count?: number, latent_last?: string, change_pct: number, amount_pct: number, stocks: number,
            // c1=true 表示首次异动，同时命中 A/B 时保留原 rule，只生成一份规则 3、4 名单。
            // 全市场和行业六日覆盖均 ≥95%，行业至少 10 只。前五日成交额变异系数 ≤20%，
            // 昨日增幅 <10%，今日增幅 ≥50%，成交额市场占比相对增长 ≥30%，上涨家数增加。

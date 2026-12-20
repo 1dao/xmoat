@@ -124,6 +124,12 @@ function g_exports.alerts_flush(opts)
     local fresh = signals_pending()
     local found = report_signals_brief(fresh, { max = cfg_int('SIGNALS_PUSH_MAX', 10) })
     local pending = alerts_pending()
+    local priority = {}
+    for _, e in ipairs(pending) do if e.kind == 'policy' then priority[#priority+1] = e end end
+    if #priority > 0 then
+        for _, e in ipairs(pending) do if e.kind ~= 'policy' then priority[#priority+1] = e end end
+        pending = priority
+    end
     if #pending == 0 and not trouble and not found and not (brief and opts.review_alone) then
         return { sent = 0, channels = util_json_array({}) }
     end
@@ -321,7 +327,7 @@ function g_exports.alerts_run()
             local batch, reported = {}, nil
             local day = cfg_bool('ROTATION_DAILY', true) and calendar_archive_day()
             local finish
-            if day then batch.observe, finish = rotation_collect(day) end
+            if day then batch.observe, finish = rotation_collect(day, { capture = policy_capture }) end
             for _, rule in ipairs(signals_rule_ids()) do
                 local sok, sres, _, serr = pcall(signals_run, rule, 'daily', batch)
                 if sok and sres then

@@ -1,5 +1,4 @@
--- A three-session return needs four closes. Keep only the tail while the
--- stock rules read the market, never a second copy of the full histories.
+-- Twenty overlapping three-session returns require 23 closes per stock.
 -- These rules consume completed rotation alerts, not strategy.scan parameters.
 function g_exports.rotation_rules()
     return {
@@ -18,7 +17,7 @@ function g_exports.rotation_rules()
         }),
         coverage = '行业涨跌幅取成分股涨跌幅的中位数。全市场和行业的同期数据覆盖率均须达到 95%，每个行业至少有 10 只有效股票。A/B 用 4 日数据，C1 用 6 日数据。成交额反映交易活跃度，不能据此确认资金净流入。',
         filters = '滚动市盈率大于 0 且小于 40，三日涨幅不超过 15%，收盘价不超过近 20 日收盘均价的 1.2 倍，当日换手率在 0% 至 20% 之间。缺少必要数据的股票跳过。',
-        selection = '同分时股票代码小的优先，不足 3 只不补齐。两条规则分别排序，同一只股票可同时入选。行业按成交额增幅排序，相关性分组只影响展示。',
+        selection = '近20个交易日（含当日）A/B 命中至少两天标记反复潜伏，同日 A+B 只计一次，C1 单独命中不计。标记不改变名单。同分时股票代码小的优先，不足 3 只不补齐。两条规则分别排序，同一只股票可同时入选。行业按成交额增幅排序，相关性分组只影响展示。',
         basis = '收盘后生成观察名单。研究时从次日开盘算到第 2 个交易日收盘，按板块内个股等权、再按板块等权计算。两日胜率指组合收益为正的信号日占比，不代表单只股票的上涨概率。历史测试未扣交易成本，部分时期缺少换手率，结果仅供参考。',
     }
 end
@@ -227,6 +226,38 @@ local function shortlist(members, field)
     return util_json_array(result), #labels > 0 and table.concat(labels, '、') or '无符合条件的股票'
 end
 
+function g_exports.rotation_prepare(day, groups, hits, valuations, supplement)
+    local rows, pe_date = valuations(day)
+    local missing = {}
+    for _, h in ipairs(hits) do
+        for _, s in ipairs(groups[h.industry].members) do
+            local row = rows[s.code]
+            if pe_date == day and row then s.pe_ttm = util_num(row.pe_ttm) end
+            if s.bias and eligible(s) == nil then
+                missing[#missing+1] = s.code
+            end
+        end
+    end
+    local extra = {}
+    if #missing > 0 and supplement then extra = supplement(missing, day) end
+    return extra
+end
+
+function g_exports.rotation_lists(h, members, extra)
+    local skipped = 0
+    for _, s in ipairs(members) do
+        local q = extra[s.code] or {}
+        s.pe_ttm = s.pe_ttm or util_num(q.pe_ttm)
+        s.turnover = s.turnover or util_num(q.turnover)
+        s.eligible = eligible(s)
+        if s.eligible == nil then skipped = skipped + 1 end
+    end
+    local gain, low
+    h.gainers, gain = shortlist(members, 'change_pct')
+    h.low_pe, low = shortlist(members, 'pe_ttm')
+    return gain, low, skipped
+end
+
 function g_exports.rotation_collect(day, opts)
     opts = opts or {}
     local days = math.max(20, math.min(120, opts.days or cfg_int('ROTATION_CORR_DAYS', 60)))
@@ -242,7 +273,7 @@ function g_exports.rotation_collect(day, opts)
         stocks[#stocks + 1] = tail
         if not bars then return end
         collect_history(history, item.industry, bars, day, days)
-        for i = math.max(1, #bars - 5), #bars do
+        for i = math.max(1, #bars - 22), #bars do
             local row = bars[i]
             if row.date and (util_num(row.amount) or 0) > 0 and (util_num(row.close) or 0) > 0 then
                 tail[row.date] = row
@@ -313,6 +344,15 @@ function g_exports.rotation_collect(day, opts)
             local h = hit(name, g, market)
             if h then hits[#hits + 1] = h end
         end
+        local summary, sessions = rotation_history(stocks, groups, day, total)
+        for _, h in ipairs(hits) do
+            local b = summary[h.industry]
+            if b then h.latent_count, h.latent_last = b.count, b.last end
+        end
+        if opts.capture then
+            local ok, err = pcall(opts.capture, day, summary, sessions)
+            if not ok then cfg_log_error('policy snapshot: %s', tostring(err)) end
+        end
         if #hits == 0 then return end
         table.sort(hits, function(x, y)
             if x.amount_pct == y.amount_pct then return x.industry < y.industry end
@@ -320,40 +360,22 @@ function g_exports.rotation_collect(day, opts)
         end)
         local grouping = group_hits(history, hits, day, days, cut, relative, cap)
         history = {}
-        local rows, pe_date = valuations(day)
-        local missing = {}
-        for _, h in ipairs(hits) do
-            for _, s in ipairs(groups[h.industry].members) do
-                local row = rows[s.code]
-                if pe_date == day and row then s.pe_ttm = util_num(row.pe_ttm) end
-                if s.bias and eligible(s) == nil then
-                    missing[#missing+1] = s.code
-                end
-            end
-        end
-        local extra = {}
-        if #missing > 0 and supplement then extra = supplement(missing, day) end
+        local extra = rotation_prepare(day, groups, hits, valuations, supplement)
         local lines = { '规则3/4：0<PE<40，三日涨幅≤15%，MA20正乖离≤20%，换手率≤20%' }
         lines[#lines+1] = string.format('%d日%s相关 ≥ %.2f：%d 组，无法分组 %d 个%s',
             days, relative and '相对收益' or '原始收益', cut, grouping.groups, grouping.unknown,
             grouping.concentrated and '，注意同向集中' or '')
         local skipped = 0
         for rank, h in ipairs(hits) do
-            local members = groups[h.industry].members
-            for _, s in ipairs(members) do
-                local q = extra[s.code] or {}
-                s.pe_ttm = s.pe_ttm or util_num(q.pe_ttm)
-                s.turnover = s.turnover or util_num(q.turnover)
-                s.eligible = eligible(s)
-                if s.eligible == nil then skipped = skipped + 1 end
-            end
-            local gain, low
-            h.gainers, gain = shortlist(members, 'change_pct')
-            h.low_pe, low = shortlist(members, 'pe_ttm')
+            local gain, low, missing = rotation_lists(h, groups[h.industry].members, extra)
+            skipped = skipped + missing
             local label = h.group_id and ('组' .. h.group_id) or '未分组'
             if h.correlation then label = label .. string.format(' 同%s %.2f', h.group_leader, h.correlation) end
             lines[#lines + 1] = string.format('%d. %s %s 涨跌%+.2f%% 额%+.1f%% [%s]',
                 rank, h.rule .. (h.c1 and ' 首次异动' or ''), h.industry, h.change_pct, h.amount_pct, label)
+            if h.latent_count and h.latent_count >= 2 then
+                lines[#lines+1] = string.format('近20日潜伏%d次，最近 %s', h.latent_count, h.latent_last)
+            end
             if h.folded then
                 lines[#lines+1] = '同组名单已折叠，详见网页'
             else
@@ -370,4 +392,91 @@ function g_exports.rotation_collect(day, opts)
                  detail = table.concat(lines, '\n') }
     end
     return observe, finish
+end
+-- Rebuild the window from the same scan, so restarting the host or missing a
+-- daily push cannot manufacture an extra occurrence or hide a quiet session.
+function g_exports.rotation_history(stocks, groups, day, total)
+    local dates, seen, boards = {}, {}, {}
+    for _, s in ipairs(stocks) do
+        for date, row in pairs(s) do
+            if type(row) == 'table' and date <= day and date:match('^%d%d%d%d%-') then
+                seen[date] = (seen[date] or 0) + 1
+            end
+        end
+    end
+    for date, n in pairs(seen) do if n > total/2 then dates[#dates+1] = date end end
+    table.sort(dates)
+    while #dates > 23 do table.remove(dates, 1) end
+    local n = #dates
+    if n < 4 or dates[n] ~= day then return boards end
+    local buckets, market, horizons = {}, {}, {2,5}
+    for name, g in pairs(groups) do
+        if #g.returns >= 10 and #g.returns >= g.total*.95 then
+            buckets[name] = {}
+            boards[name] = { members = g.members, c1 = g.c1, count = 0, recent = 0,
+                change_pct = median(g.returns), coverage = 0, moves = {} }
+        end
+    end
+    for i = 1, n do
+        local date, prev = dates[i], dates[i-1]
+        market[i] = 0
+        for name, series in pairs(buckets) do
+            series[i] = { volume = 0, returns = {}, daily = {}, total = groups[name].total }
+        end
+        for _, s in ipairs(stocks) do
+            local row = s[date]
+            if row then
+                market[i] = market[i] + row.amount
+                local series = buckets[s.industry]
+                if series then
+                    local b = series[i]
+                    b.volume = b.volume + row.amount
+                    local base = s[dates[i-3]]
+                    if base then b.returns[#b.returns+1] = 100*(row.close/base.close-1) end
+                    if s[prev] then b.daily[#b.daily+1] = row.close/s[prev].close-1 end
+                    for _, k in ipairs(horizons) do
+                        local start = s[dates[i-k+1]]
+                        if start and (util_num(start.open) or 0)>0 and i>n-6 then
+                            local key = 'r'..k
+                            b[key] = (b[key] or 0) + 100*(row.close/start.open-1)
+                            b[key..'n'] = (b[key..'n'] or 0)+1
+                        end
+                    end
+                end
+            end
+        end
+        if i >= math.max(4,n-19) then
+            local ranks = {}
+            for name, series in pairs(buckets) do
+                local b, board = series[i], boards[name]
+                if #b.daily >= 10 and #b.daily >= b.total*.95 then
+                    ranks[#ranks+1] = {name=name, value=median(b.daily)}
+                end
+                if math.min(seen[date],seen[prev],seen[dates[i-2]],seen[dates[i-3]]) >= total*.95
+                    and #b.returns >= 10 and #b.returns >= b.total*.95 then
+                    board.coverage = board.coverage+1
+                    b.amount = {series[i-2].volume,series[i-1].volume,b.volume}
+                    if hit(name,b,{market[i-2],market[i-1],market[i]}) then
+                        board.count, board.last = board.count+1, date
+                        if i>n-10 then board.recent = board.recent+1 end
+                    end
+                end
+                if i>n-6 then
+                    local move = {}
+                    for _, k in ipairs({'r2','r5'}) do
+                        if (b[k..'n'] or 0) >= math.max(10,b.total*.95) then move[k]=b[k]/b[k..'n'] end
+                    end
+                    board.moves[date] = move
+                end
+            end
+            if i>n-6 then
+                table.sort(ranks,function(a,b)
+                    if a.value==b.value then return a.name<b.name end
+                    return a.value>b.value
+                end)
+                for rank,x in ipairs(ranks) do boards[x.name].moves[date].rank = rank end
+            end
+        end
+    end
+    return boards, dates
 end

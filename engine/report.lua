@@ -778,7 +778,7 @@ local function group_events(events, max)
             -- A commodity's code is xmoat's own id ('em.113.aum'), which
             -- tells a reader nothing; it is named as a commodity instead.
             g = { code = e.code, name = e.name, items = {},
-                  tag = e.kind == 'commodity' and '商品' or e.kind == 'rotation' and '板块' or e.code }
+                  tag = e.kind == 'commodity' and '商品' or e.kind == 'rotation' and '板块' or e.kind == 'policy' and '政策' or e.code }
             by_code[e.code] = g
             groups[#groups + 1] = g
         end

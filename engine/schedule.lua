@@ -116,6 +116,7 @@ local function tick()
     -- there is one ticker per host, armed here on the main state.
     commodity_tick()
     intraday_tick()
+    policy_tick(schedule_clock(8))
     local conf = config()
     if not conf or alerts_running() then return end
     local clock = schedule_clock(conf.offset)

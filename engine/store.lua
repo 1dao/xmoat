@@ -53,7 +53,7 @@ end
 
 local function path_of(name)
     assert(root, 'store_init has not run')
-    if name == 'watchlist' or name == 'alerts' or name == 'state' or name == 'market'
+    if name == 'policy' or name == 'policy_boards' or name == 'watchlist' or name == 'alerts' or name == 'state' or name == 'market'
         or name == 'sectors' or name == 'regions' or name == 'signals' or name == 'commodities' then
         return util_path_join(root, name .. '.json')
     end
