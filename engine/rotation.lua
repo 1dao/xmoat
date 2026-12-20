@@ -354,7 +354,7 @@ function g_exports.rotation_collect(day, opts)
             local ok, err = pcall(opts.capture, day, summary, sessions)
             if not ok then cfg_log_error('policy snapshot: %s', tostring(err)) end
         end
-        if #hits == 0 then return end
+        if opts.capture_only or #hits == 0 then return end
         table.sort(hits, function(x, y)
             if x.amount_pct == y.amount_pct then return x.industry < y.industry end
             return x.amount_pct > y.amount_pct

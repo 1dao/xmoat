@@ -42,7 +42,8 @@ function g_exports.source_tdx_adjust(rows, events)
         local offset = bonus / 10 - rights_price * rights / 10
         -- Nothing happened to the share, or the record is nonsense: skip it
         -- rather than divide by something that would bend every earlier price.
-        if divisor > 0 and (math.abs(offset) > 1e-9 or math.abs(divisor - 1) > 1e-9) then
+        -- Announced ex-dates beyond the last bar have not taken effect.
+        if out[1] and e.date <= out[#out].date and divisor > 0 and (math.abs(offset) > 1e-9 or math.abs(divisor - 1) > 1e-9) then
             for _, r in ipairs(out) do
                 if r.date < e.date then
                     r.open = (r.open - offset) / divisor

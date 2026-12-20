@@ -41,6 +41,7 @@ function g_exports.strategy_prepare(list, opts)
         res = quote_prefetch(codes, {
             source = opts.price_source or cfg_get('STRATEGY_PRICE_SOURCE', 'tdx'),
             force = opts.force, max_days = opts.bars_days,
+            target = batch and batch.target, closes = batch and batch.closes,
         })
         res.ms = util_now_ms() - t0
         if batch then batch.key, batch.fetch = key, res end

@@ -200,6 +200,12 @@ function g_exports.quote_refresh(code, opts)
         if not sched_wait_until(function() return job.done end, 120000) then
             return nil, 'upstream', '等待并发行情刷新超时'
         end
+        if job.doc and opts.target then
+            local last = job.doc.rows[#job.doc.rows]
+            if last.date ~= opts.target or (opts.expected_close and math.abs(last.close - opts.expected_close) >= 0.005) then
+                return nil, 'upstream', '并发刷新结果与快照不一致'
+            end
+        end
         return job.doc, job.ecode, job.emsg
     end
     job = {}
@@ -254,6 +260,9 @@ function g_exports.quote_refresh(code, opts)
             if opts.target and merged[#merged].date ~= opts.target then
                 return nil, '行情未更新至 ' .. opts.target .. '，最新 ' .. merged[#merged].date
             end
+            if opts.expected_close and math.abs(merged[#merged].close - opts.expected_close) >= 0.005 then
+                return nil, '收盘价与估值快照不一致'
+            end
             return { rows = merged, name = res.name, drifted = drifted }
         end
 
@@ -282,6 +291,14 @@ function g_exports.quote_refresh(code, opts)
             return nil, 'upstream', '行情获取失败：' .. err
         end
         local merged, drifted = res.rows, res.drifted
+
+        local last = merged[#merged]
+        if opts.target and (last.date ~= opts.target or (old and old.last_date and old.last_date > last.date)) then
+            return nil, 'upstream', '行情日期不匹配，保留缓存'
+        end
+        if opts.expected_close and math.abs(last.close - opts.expected_close) >= 0.005 then
+            return nil, 'upstream', '收盘价与估值快照不一致'
+        end
 
         -- Keep the newest QUOTE_MAX_DAYS. Four years covers a 250-day average,
         -- a chip distribution and a backtest over several cycles; the whole
@@ -370,11 +387,35 @@ function g_exports.quote_prefetch(codes, opts)
     -- A paced market-wide retry can take hours. Bound a stalled source,
     -- not the total duration of a batch that keeps making progress.
     local timeout = cfg_int('PREFETCH_TIMEOUT_MS', 600000)
-    local archive, target
+    local archive, target = nil, opts.target
+    local function fresh(doc, expected)
+        local last = doc and doc.rows and doc.rows[#doc.rows]
+        local mismatch = expected and (not last or not last.close or math.abs(last.close - expected) >= 0.005)
+        return last and not mismatch and not opts.force and not quote_is_stale(doc)
+            and (not target or (doc.last_date == target and last.date == target)), mismatch
+    end
     local threshold = cfg_int('TDX_FILE_MIN_CODES', 500)
     if source == 'tdx' and threshold > 0 and #queue >= threshold then
-        target = calendar_archive_day(opts.now)
-        if target then
+        target = target or calendar_archive_day(opts.now)
+        -- On restart a handful of suspended stocks should not trigger a
+        -- full archive download. Stop probing as soon as a bulk fetch wins.
+        if opts.target and not opts.force then
+            local missing = {}
+            for i, code in ipairs(queue) do
+                if i % 200 == 0 then sched_sleep(1) end
+                if fresh(quote_load(code), opts.closes and opts.closes[code]) then
+                    out.cached = out.cached + 1
+                else
+                    missing[#missing + 1] = code
+                    if #missing >= threshold then
+                        for j = i + 1, #queue do missing[#missing + 1] = queue[j] end
+                        break
+                    end
+                end
+            end
+            queue = missing
+        end
+        if target and #queue >= threshold then
             local why
             archive, why = tdx_file_prepare(queue, target)
             if not archive then cfg_log_warn('TDX archive unavailable: %s', why) end
@@ -412,9 +453,9 @@ function g_exports.quote_prefetch(codes, opts)
             -- scan. Replacing a watched stock's Eastmoney series with TDX's
             -- would cost it the turnover (so the chips) and cost the next
             -- check a whole refetch from the source that blocks addresses.
-            local fresh = doc and not opts.force and not quote_is_stale(doc)
-                and (not target or doc.last_date == target)
-            if fresh then
+            local expected = opts.closes and opts.closes[code]
+            local cached, mismatch = fresh(doc, expected)
+            if cached then
                 complete(code)
             elseif util_now_ms() >= deadline then
                 if source == 'tdx' then
@@ -424,7 +465,7 @@ function g_exports.quote_prefetch(codes, opts)
                 end
             else
                 local got, kind, err = quote_refresh(code, {
-                    source = source, full = opts.force, max_days = opts.max_days,
+                    source = source, expected_close = expected, full = opts.force or (mismatch and doc and doc.last_date == target), max_days = opts.max_days,
                     deadline = deadline, fallback = source ~= 'tdx', archive = archive, target = target, now = opts.now,
                 })
                 if source == 'tdx' and not got and (kind == 'upstream' or kind == 'not_found') then
@@ -462,7 +503,7 @@ function g_exports.quote_prefetch(codes, opts)
             err = '预取超时'
         else
             got, _, err = quote_refresh(item.code, {
-                source = 'em', full = opts.force, max_days = opts.max_days,
+                source = 'em', expected_close = opts.closes and opts.closes[item.code], full = opts.force, max_days = opts.max_days,
                 deadline = deadline, fallback = false, after_tdx = true, target = target, now = opts.now,
             })
         end

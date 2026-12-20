@@ -1393,6 +1393,8 @@ local function test_tdx()
     local none = source_tdx_adjust(bars, { { date = '2026-01-06', bonus = 0, rights_price = 0,
                                              shares = 0, rights = 0 } })
     near('an empty record changes nothing', none[1].close, 11, 1e-9)
+    eq('future dividend leaves last close unchanged',
+        source_tdx_adjust(bars, {{ date = '2027-01-01', bonus = 10 }})[2].close, bars[2].close)
     eq('no events, no change', source_tdx_adjust(bars, {})[1].close, 11)
 end
 
@@ -2250,6 +2252,23 @@ local function test_market()
     end)
     local st = api_call('market.refresh')
     check('refresh succeeds', st.ok, st.error and st.error.message)
+    local batch = signals_sync_batch('2026-09-18')
+    eq('daily batch pins matching market date', batch.target, '2026-09-18')
+    eq('batch uses snapshot close', batch.closes['600001'], 50)
+    for _, code in ipairs({'600001','300002'}) do
+        store_save('quote:' .. code, { code = code, last_date = batch.target, fetched_at = util_now_iso(),
+            rows = {{date = batch.target, close = batch.closes[code]}} })
+    end
+    local warm = assert(signals_warm(batch.target))
+    eq('startup uses cached non-ST universe', warm.cached, 2)
+    eq('startup skips redundant fetch', warm.fetched, 0)
+    local many = {}
+    for i = 1, 501 do many[i] = '600001' end
+    local hot = quote_prefetch(many, {source='tdx', target=batch.target, closes=batch.closes})
+    eq('bulk restart counts every cached entry', hot.cached, #many)
+    local stale, warning = signals_sync_batch('2026-09-21')
+    eq('stale valuation never validates newer quotes', stale.closes, nil)
+    eq('lagging date reported', type(warning), 'string')
     eq('the snapshot knows its trade date', st.ok and st.data.trade_date, '2026-09-18')
     eq('and how many rows carry figures', st.ok and st.data.with_reports, 3)
     __net_set_transport(nil)
@@ -3513,6 +3532,11 @@ local function test_intraday()
     eq('intraday Sina rejected for daily close',daily.source,'tencent')
     eq('replace same day without duplication',#daily.rows,2)
     eq('Tencent final price',daily.rows[2].close,108)
+    first = final
+    eq('reject fallback close inconsistent with market',
+        quote_refresh(code,{now=after,target=day,expected_close=107}),nil)
+    eq('mismatch preserves previous quote',quote_load(code).rows[2].close,108)
+    first = sina
     seed(code,yesterday,101)
     eq('reject adjusted basis mismatch',quote_refresh(code,{now=after}),nil)
     eq('failed snapshot preserves cache',quote_load(code).last_date,yesterday)

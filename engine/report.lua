@@ -484,7 +484,7 @@ local function clip(s, max)
 end
 
 local PROBLEM = { prices = '日线', refresh = '刷新失败', index = '指数日线', review = '复盘没有生成',
-                  rotation = '板块放量检查',
+                  market = '全市场快照', rotation = '板块放量检查',
                   signals = '内置规则没有运行', scan_prices = '选股日线', commodity = '商品行情' }
 
 -- What a check could not fetch, as a few lines for the push. A check that

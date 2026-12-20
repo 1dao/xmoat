@@ -429,11 +429,52 @@ end
 -- missed (the host was off, a holiday was mistaken for a trading day) still
 -- finds what fired meanwhile — kept once each, whatever the overlap.
 -- Returns the scan's summary with `added`, or nil plus (code, message).
+-- One snapshot per check, shared by every rule. Only compare like-dated closes.
+function g_exports.signals_sync_batch(day)
+    local status = market_status()
+    if not day then return {} end
+    if not status.ready or not status.trade_date or status.trade_date < day then
+        local got, _, why = market_refresh(true)
+        if not got then return { sync_error = why }, tostring(why) end
+        status = got
+    end
+    if status.trade_date ~= day then
+        return {}, '目标交易日 ' .. day .. '，快照日期 ' .. tostring(status.trade_date)
+    end
+    local closes = {}
+    for code, row in pairs(market_rotation_pe(day)) do
+        if (util_num(row.close) or 0) > 0 then closes[code] = row.close end
+    end
+    return { target = day, closes = closes }
+end
+
+-- Warm prices and policy history without recording signals or sending alerts.
+function g_exports.signals_warm(day)
+    local batch, why = signals_sync_batch(day)
+    if why or not batch.target then return nil, why end
+    local list = strategy_universe({ universe = 'market', limit = 6000 })
+    local finish
+    if cfg_bool('ROTATION_DAILY', true) then
+        batch.observe, finish = rotation_collect(day, { capture = policy_capture, capture_only = true })
+    end
+    local fetched, bars = strategy_prepare(list, { batch = batch })
+    if finish then
+        for i, item in ipairs(list) do
+            bars(item.code)
+            if i % 200 == 0 then sched_sleep(1) end
+        end
+        local _, err = finish(fetched.total)
+        if err then return nil, err end
+    end
+    return fetched
+end
+
 function g_exports.signals_run(rule, source, batch)
     local R = BY_ID[rule]
     if not R then return nil, 'bad_request', '未知规则：' .. tostring(rule) end
     local status = market_status()
     if not status or not status.ready then
+        if batch and batch.sync_error then return nil, 'upstream', batch.sync_error end
         -- The universe is the snapshot's list of stocks. Without one there is
         -- nothing to scan; fetching it is about fifteen requests.
         local got, _, err = market_refresh()

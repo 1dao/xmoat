@@ -324,8 +324,13 @@ function g_exports.alerts_run()
         -- rule, not a missing check — the others still run.
         local signals, signals_held = {}, nil
         if signals_daily() then
-            local batch, reported = {}, nil
-            local day = cfg_bool('ROTATION_DAILY', true) and calendar_archive_day()
+            local day = calendar_archive_day()
+            local batch, warning = signals_sync_batch(day)
+            if warning then
+                problems[#problems + 1] = { kind = 'market', error = warning }
+            end
+            local reported
+            if not cfg_bool('ROTATION_DAILY', true) then day = nil end
             local finish
             if day then batch.observe, finish = rotation_collect(day, { capture = policy_capture }) end
             for _, rule in ipairs(signals_rule_ids()) do

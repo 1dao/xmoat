@@ -1089,7 +1089,8 @@ local function install_strategy()
         handler = function(p)
             local rules = p.rule and { p.rule } or signals_rule_ids()
             local by_rule, added, problems = {}, 0, {}
-            local batch, warnings, reported = {}, {}, nil
+            local batch, warning = signals_sync_batch(calendar_archive_day())
+            local warnings, reported = {}, nil
             for _, rule in ipairs(rules) do
                 local res, ecode, emsg = signals_run(rule, 'manual', batch)
                 if res then
@@ -1110,6 +1111,9 @@ local function install_strategy()
             if next(by_rule) == nil then
                 local first = problems[1] or {}
                 return nil, first.code or 'internal', first.message or '运行失败'
+            end
+            if warning then
+                problems[#problems + 1] = { code = 'market', message = warning }
             end
             if added > 0 or #warnings > 0 then alerts_flush_later(warnings) end
             return { added = added, rules = by_rule,

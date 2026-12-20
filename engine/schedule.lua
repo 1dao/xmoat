@@ -111,6 +111,7 @@ local function config()
     return { times = times, weekdays = weekdays, offset = cfg_num('SCHEDULE_UTC_OFFSET', 8) }
 end
 
+local startup, warming
 local function tick()
     -- The commodity watch has its own interval; it rides this timer because
     -- there is one ticker per host, armed here on the main state.
@@ -118,10 +119,28 @@ local function tick()
     intraday_tick()
     policy_tick(schedule_clock(8))
     local conf = config()
-    if not conf or alerts_running() then return end
+    if not conf or alerts_running() or warming then return end
     local clock = schedule_clock(conf.offset)
     local due = schedule_due(clock, conf.times, conf.weekdays, state.schedule_last)
-    if #due == 0 then return end
+    local first = startup
+    startup = false
+    if #due == 0 then
+        if first and signals_daily() then
+            local day = calendar_archive_day()
+            if not day and clock.hm < '09:15' then
+                day = calendar_archive_day(util_date_add_days(clock.date, -1) .. 'T10:00:00Z')
+            end
+            if day then
+                warming = true
+                sched_spawn('startup market sync', function()
+                    local ok, result, why = pcall(signals_warm, day)
+                    warming = false
+                    if not ok or not result then cfg_log_warn('startup sync: %s', tostring(why or result)) end
+                end)
+            end
+        end
+        return
+    end
     -- Marked before running, and saved: a run that crashes must not become a
     -- run that repeats every thirty seconds.
     for _, hm in ipairs(due) do state.schedule_last[hm] = clock.date end
@@ -141,6 +160,7 @@ function g_exports.schedule_start()
     if lerr then return nil, lerr end
     state = type(loaded) == 'table' and loaded or {}
     state.schedule_last = type(state.schedule_last) == 'table' and state.schedule_last or {}
+    startup = true
     timer = xtimer.add(TICK_MS, function()
         local ok, e = pcall(tick)
         if not ok then cfg_log_error('schedule tick failed: %s', tostring(e)) end

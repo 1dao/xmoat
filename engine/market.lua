@@ -95,12 +95,13 @@ function g_exports.market_status()
 end
 
 local function fetch_valuations(date)
-    local by_code, order = {}, {}
+    local by_code, order, expected = {}, {}, 0
     local page, pages = 1, 1
     while page <= pages do
         local got, err = source_em_fetch_market_valuation(date, page, PAGE_VALUATION)
         if not got then return nil, 'upstream', '估值快照获取失败：' .. tostring(err) end
-        pages = math.max(1, math.ceil((got.count or 0) / PAGE_VALUATION))
+        expected = math.max(expected, got.count or 0)
+        pages = math.max(1, math.ceil(expected / PAGE_VALUATION))
         for _, r in ipairs(got.rows) do
             if not by_code[r.code] then order[#order + 1] = r.code end
             by_code[r.code] = r
@@ -109,6 +110,7 @@ local function fetch_valuations(date)
         if page <= pages then sched_sleep(cfg_int('NET_PACE_MS', 200)) end
     end
     if #order == 0 then return nil, 'upstream', '估值快照为空' end
+    if #order < expected then return nil, 'upstream', '估值快照不完整：' .. #order .. '/' .. expected end
     return by_code, order
 end
 
@@ -127,13 +129,17 @@ end
 
 -- COROUTINE-ONLY. Fetch both tables and join them. Returns the status, or nil
 -- plus (error code, message).
-function g_exports.market_refresh()
+function g_exports.market_refresh(incremental)
     if refreshing then return nil, 'conflict', '全市场快照正在刷新' end
     refreshing = true
     local ok, result, ecode, emsg = pcall(function()
         local date, derr = source_em_fetch_trade_date()
         if not date then return nil, 'upstream', '无法确定最新交易日：' .. tostring(derr) end
 
+        if doc and doc.trade_date and date < doc.trade_date then
+            return nil, 'upstream', '上游交易日回退至 ' .. date
+        end
+        if incremental and doc and doc.trade_date == date then return market_status() end
         local by_code, order, err = fetch_valuations(date)
         if not by_code then return nil, order, err end
 
@@ -167,11 +173,12 @@ function g_exports.market_refresh()
             row.st = market_is_st(row.name) or nil
             rows[#rows + 1] = row
         end
-        doc = { version = 1, trade_date = date, report_period = period,
+        local candidate = { version = 1, trade_date = date, report_period = period,
                 fetched_at = util_now_iso(), with_reports = matched,
                 rows = util_json_array(rows) }
-        local sok, serr = store_save('market', doc)
+        local sok, serr = store_save('market', candidate)
         if not sok then return nil, 'internal', '保存失败：' .. tostring(serr) end
+        doc = candidate
         cfg_log_system('market snapshot: %d stocks at %s, %d with %s figures',
             #rows, date, matched, period)
         return market_status()
