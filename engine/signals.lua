@@ -75,7 +75,7 @@ local RULES = {
               days = math.max(1, math.min(cfg_int('SIGNALS_DAYS', 3), 20)),
               on_bars = opts.on_bars, batch = opts.batch })
       end,
-      fields = function(h) return { entry_delay = 2, confirm_date = h.confirm_date, market_confirm = h.market_confirm,
+      fields = function(h) return { entry_delay = 2, via_range = h.via_range, confirm_date = h.confirm_date, market_confirm = h.market_confirm,
                                     np_parent = h.np_parent, notice_date = h.notice_date,
                                     report_period = h.report_period, age = h.age, first_open = h.first_open, line = h.line,
                                     drop_pct = h.drop_pct } end,

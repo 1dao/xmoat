@@ -2027,6 +2027,15 @@ local function test_subnew()
     index[71].close = 99
     seed_quote('idx:000300', index)
     eq('falling index rejects the crossing', #confirmed(), 0)
+    local history = subnew_bars(400, {})
+    history[390].close = 101
+    history[392].close = 50
+    seed_quote('idx:000300', history)
+    eq('range on confirmation day allows a decline despite later moves', confirmed()[1].via_range, true)
+    history[391].close = 98
+    for i = 1, 320 do history[i].close = 200 - i / 4 end
+    seed_quote('idx:000300', history)
+    eq('falling bear market still rejects the crossing', #confirmed(), 0)
     index[71].close = nil
     seed_quote('idx:000300', index)
     eq('missing index close cannot confirm', #confirmed(), 0)

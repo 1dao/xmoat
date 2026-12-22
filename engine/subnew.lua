@@ -34,6 +34,7 @@ g_exports.subnew_def_version = 2
 -- The rule's numbers, in one place, from config.
 function g_exports.subnew_params()
     return {
+        allow_range = cfg_bool('SUBNEW_ALLOW_RANGE', true),
         market_confirm = cfg_bool('SUBNEW_MARKET_CONFIRM', true),
         list_window = cfg_int('SUBNEW_LIST_WINDOW', 240),  -- trading days ≈ 1 year
         drop_pct = cfg_num('SUBNEW_DROP_PCT', 50),         -- below the first-day open
@@ -64,18 +65,31 @@ function g_exports.subnew_roe_first(a, b)
 end
 
 local function confirmation(opts)
-    local enabled = subnew_params().market_confirm
-    local closes = {}
+    local params = subnew_params()
+    local enabled = params.market_confirm
+    local closes, positions, ranges, rows = {}, {}, {}, {}
     if enabled then
         local doc = quote_series('idx:000300', { offline = opts.offline })
-        for _, r in ipairs(doc and doc.rows or {}) do closes[r.date] = util_num(r.close) end
+        rows = doc and doc.rows or {}
+        for i, r in ipairs(rows) do
+            closes[r.date], positions[r.date] = util_num(r.close), i
+        end
     end
     local clock = schedule_clock(8)
     return function(px, i)
         local a, b = px[i].date, px[i+1] and px[i+1].date
         if not b or b > clock.date or (b == clock.date and clock.hm < '15:00') then return false end
         if not enabled then return true end
-        return closes[a] and closes[b] and closes[a] > 0 and closes[b] >= closes[a]
+        if not closes[a] or closes[a] <= 0 or not closes[b] or closes[b] <= 0 then return false end
+        if closes[b] >= closes[a] then return true end
+        if not params.allow_range then return false end
+        -- Classify only through T+1. Many stocks share the same confirmation day.
+        if ranges[b] == nil then
+            local upto = {}
+            for j = 1, positions[b] do upto[j] = rows[j] end
+            ranges[b] = review_regime(upto).state == 'range'
+        end
+        return ranges[b], ranges[b]
     end
 end
 
@@ -214,17 +228,19 @@ function g_exports.subnew_scan(opts)
             -- already guards that internally, this loop must guard it itself.
             if days and not truncated(px) then
                 local found = subnew_signals(px, { list_window = window, drop_pct = drop, cooldown = cooldown, require_profit = true, annual = fin })
-                local newest
+                local newest, via_range
                 for _, e in ipairs(found.entries) do
-                    if e.index + 1 > #px - days and opts.confirm(px, e.index)
-                        and (not newest or e.index > newest.index) then newest = e end
+                    if e.index + 1 > #px - days and (not newest or e.index > newest.index) then
+                        local ok, range = opts.confirm(px, e.index)
+                        if ok then newest, via_range = e, range end
+                    end
                 end
                 if newest then
                     local last = px[#px]
                     events[#events + 1] = {
                         code = item.code, name = item.name, industry = item.industry,
                         np_parent = fin.np, notice_date = fin.notice, report_period = fin.period,
-                        confirm_date = px[newest.index + 1].date, market_confirm = d.market_confirm,
+                        via_range = via_range, confirm_date = px[newest.index + 1].date, market_confirm = d.market_confirm,
                         date = newest.date, close = newest.close, age = newest.age,
                         first_open = newest.first_open, line = newest.line, drop_pct = newest.drop_pct,
                         bars_ago = #px - newest.index,
@@ -259,7 +275,7 @@ function g_exports.subnew_scan(opts)
     return {
         universe = kind, checked = checked, fetch = fetch,
         params = { list_window = window, drop_pct = drop,
-                   list_weeks = window / 5, days = days, market_confirm = d.market_confirm, entry_delay = 2 },
+                   list_weeks = window / 5, days = days, allow_range = d.allow_range, market_confirm = d.market_confirm, entry_delay = 2 },
         configured = configured,
         hits = util_json_array(hits),
         events = days and util_json_array(events) or nil,

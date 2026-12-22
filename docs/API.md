@@ -546,7 +546,7 @@ type SubnewScan = {
 不是它的上市日，这样的股票被跳过，不算在 `hits` 或 `skipped` 里，只出现在 `checked` 的计数里。
 `hits` 展示当前超跌且年报盈利的候选。新版 `events` 只保留确认通过的信号，`days` 按确认日计算。
 首次跌破为 T，要求市场快照年报的公告日不晚于 T 且归母净利润为正。T+1 收盘确认，
-默认沪深 300 两日收盘均可用且 T+1 不低于 T。`SUBNEW_MARKET_CONFIRM=0` 取消指数条件，保留等待期。
+默认沪深 300 两日收盘均可用且 T+1 不低于 T 或 T+1 属于震荡市（两日收盘均须为正）。扫描参数 allow_range 对应 SUBNEW_ALLOW_RANGE（默认 1），设为 0 恢复原条件。事件和信号记录的 via_range 为 true 表示仅因震荡市而通过。`SUBNEW_MARKET_CONFIRM=0` 取消指数条件，保留等待期。
 `params.market_confirm`、`params.entry_delay` 返回开关和模拟买入延迟。
 
 规则 1 候选和确认事件按年报 ROE 降序排列，缺失排最后。信号记录通过 `rule=subnew&sort=roe` 在分页前按同一方式排序，省略排序参数沿用时间顺序。候选、事件和记录的 `roe_hint` 为 ROE 分档提示。历史补录缺失 ROE 时仅使用报告期与公告日均一致的市场快照补显。

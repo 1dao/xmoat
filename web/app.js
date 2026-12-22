@@ -1644,7 +1644,7 @@
         `看了 ${res.checked} 只 · 上市 ${fmtCount(p.list_weeks)} 周以内 · ` +
         `相对首日开盘价跌 ${fmtPct(p.drop_pct, 0)} 以上` })));
     box.append(h('p', { class: 'muted small', text:
-      (p.market_confirm ? '确认条件为沪深 300 在 T+1 收盘不低于 T 日收盘。' : '已关闭指数确认。') +
+      (p.market_confirm ? (p.allow_range ? '沪深 300 在 T+1 收盘不低于 T 日或处于震荡市即可确认。' : '沪深 300 在 T+1 收盘不低于 T 日即可确认。') : '已关闭指数确认。') +
       '下表显示当前超跌候选，已确认信号见下方记录。' }));
     if (!res.hits.length) {
       box.append(h('p', { class: 'muted', text: '没有符合条件的股票。可以把跌幅门槛调低一些再看。' }));
@@ -1859,7 +1859,7 @@
       h('td', { class: 'date', 'data-label': '信号日', text: s.signal_date }),
       s.rule === 'subnew' ? h('td', { 'data-label': '模拟买入' },
         !s.entry_delay ? '旧版 · 加入日收盘' : s.entry_date ? s.entry_date + ' · ' + fmtNum(s.entry_open) : '等待 T+2 开盘',
-        s.entry_delay ? h('span', { class: 'sub', text: s.market_confirm ? '沪深300止跌' : '未启用指数确认' }) : null) :
+        s.entry_delay ? h('span', { class: 'sub', text: s.via_range ? '沪深300震荡放行' : s.market_confirm ? '沪深300止跌' : '未启用指数确认' }) : null) :
       h('td', { 'data-label': '大盘', text: (REGIME_WORD[s.regime] || '—') + (s.pushed === 'held' ? '，未推送' : '') }),
       h('td', { class: 'date', 'data-label': '加入', text: fmtTime(s.added_at) }),
       h('td', { class: 'r num', 'data-label': '信号日收盘', text: fmtNum(s.signal_close) }),
