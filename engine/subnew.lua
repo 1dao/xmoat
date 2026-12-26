@@ -7,7 +7,7 @@
 -- first day) whose close has fallen `drop`% below its FIRST DAY'S OPEN. The
 -- idea being tested is the folk one — a 次新股 that has given back the listing
 -- pop is worth buying — and the only honest way to know is to replay it: fire
--- on the day the close first crosses under the line, then measure what the
+-- when the crossing is confirmed, then measure what the
 -- forward return was, against the plain baseline of buying any young stock on
 -- any day of the same window.
 --
@@ -29,7 +29,7 @@
 -- bump this if the rule's meaning changes (what "first day" means, what
 -- counts as a cross), the same guard backtest_breakout_version gives that
 -- rule. Version 1 records retain their original return basis.
-g_exports.subnew_def_version = 2
+g_exports.subnew_def_version = 3
 
 -- The rule's numbers, in one place, from config.
 function g_exports.subnew_params()
@@ -83,7 +83,7 @@ local function confirmation(opts)
         if not closes[a] or closes[a] <= 0 or not closes[b] or closes[b] <= 0 then return false end
         if closes[b] >= closes[a] then return true end
         if not params.allow_range then return false end
-        -- Classify only through T+1. Many stocks share the same confirmation day.
+        -- Classify only through the confirmation close. Many stocks share the same confirmation day.
         if ranges[b] == nil then
             local upto = {}
             for j = 1, positions[b] do upto[j] = rows[j] end
@@ -111,10 +111,9 @@ end
 -- series). opts = { list_window, drop_pct, cooldown }; anything left out comes
 -- from config.
 --
--- A CROSS, not a level: the entry is the first day the close is at or below the
--- line after being above it, so a stock that sits under the line for weeks is
--- one entry, not one a day. `cooldown` then keeps a price wobbling across the
--- line from counting each wobble.
+-- Keep the crossing date as the stable event key. A rejected close costs
+-- no cooldown. Only a recovery above the line can rearm a confirmed episode.
+-- Without a confirmation callback callers get raw crossings for diagnostics.
 function g_exports.subnew_signals(px, opts)
     opts = opts or {}
     px = px or {}
@@ -127,24 +126,41 @@ function g_exports.subnew_signals(px, opts)
     if not first_open or first_open <= 0 then return { entries = {}, tested = 0 } end
     local line = first_open * (1 - drop)
 
-    local entries, tested, below, last_fire = {}, 0, false, nil
-    -- age = i - 1 trading days after the listing day; the whole first year is
-    -- i from 2 to window + 1.
-    for i = 2, math.min(#px, window + 1) do
+    -- start is nil above the line, a pending bar index below, false once consumed.
+    local entries, tested, start, last_fire = {}, 0, nil, nil
+    local limit = math.min(#px, window + 1)
+    for i = 2, limit do
         local close = util_num(px[i].close)
         if close then
             tested = tested + 1
-            local now_below = close <= line
-            local crossed = now_below and not below
-            if crossed and (not opts.require_profit or profitable(opts.annual, px[i].date)) and (not last_fire or (i - last_fire) >= cooldown) then
-                last_fire = i
-                entries[#entries + 1] = {
-                    date = px[i].date, index = i, close = close,
-                    age = i - 1, first_open = first_open, line = line,
-                    drop_pct = (close / first_open - 1) * 100,
-                }
+            if close > line then
+                start = nil
+            elseif start == nil then
+                start = i
             end
-            below = now_below
+            if start and (not last_fire or i - last_fire >= cooldown) then
+                local j = opts.confirm and i + 1 or i
+                -- Preserve the original next-day confirmation even on a bounce.
+                -- Later attempts need both price and financial eligibility now.
+                local first = i == start and (not opts.require_profit or profitable(opts.annual, px[i].date))
+                local retry = opts.confirm and j <= limit and (util_num(px[j].close) or math.huge) <= line
+                    and (not opts.require_profit or profitable(opts.annual, px[j].date))
+                if j <= #px and (first or retry) then
+                    local ok, via_range = true, nil
+                    if opts.confirm then ok, via_range = opts.confirm(px, i) end
+                    if ok then
+                        local price = px[start].close
+                        entries[#entries + 1] = {
+                            date = px[start].date, index = start, close = price,
+                            age = start - 1, first_open = first_open, line = line,
+                            drop_pct = (price / first_open - 1) * 100,
+                            confirm_index = j, via_range = via_range,
+                        }
+                        last_fire, start = i, false
+                    end
+                end
+            end
+            if not opts.confirm and start then start = false end
         end
     end
     return { entries = entries, tested = tested, first_open = first_open, line = line }
@@ -188,7 +204,7 @@ end
 -- ── the scan: who is a beaten-down 次新股 right now ──────────────────────────
 
 -- COROUTINE-ONLY. The 次新股 that are down `drop`% or more, now — and, when
--- `days` is given, who just CROSSED that line within the last `days` trading
+-- `days` is given, who just confirmed within the last `days` trading
 -- days (`events`), the unit the daily push records: "down enough right now"
 -- and "just became down enough" are different questions, computed together
 -- off the same bars read rather than scanning the market twice.
@@ -227,23 +243,17 @@ function g_exports.subnew_scan(opts)
             -- subnew_signals trusts px[1].open as the listing day; subnew_state
             -- already guards that internally, this loop must guard it itself.
             if days and not truncated(px) then
-                local found = subnew_signals(px, { list_window = window, drop_pct = drop, cooldown = cooldown, require_profit = true, annual = fin })
-                local newest, via_range
-                for _, e in ipairs(found.entries) do
-                    if e.index + 1 > #px - days and (not newest or e.index > newest.index) then
-                        local ok, range = opts.confirm(px, e.index)
-                        if ok then newest, via_range = e, range end
-                    end
-                end
-                if newest then
+                local found = subnew_signals(px, { list_window = window, drop_pct = drop, cooldown = cooldown, require_profit = true, annual = fin, confirm = opts.confirm })
+                local newest = found.entries[#found.entries]
+                if newest and newest.confirm_index > #px - days then
                     local last = px[#px]
                     events[#events + 1] = {
                         code = item.code, name = item.name, industry = item.industry,
                         np_parent = fin.np, notice_date = fin.notice, report_period = fin.period,
-                        via_range = via_range, confirm_date = px[newest.index + 1].date, market_confirm = d.market_confirm,
+                        via_range = newest.via_range, confirm_date = px[newest.confirm_index].date, market_confirm = d.market_confirm,
                         date = newest.date, close = newest.close, age = newest.age,
                         first_open = newest.first_open, line = newest.line, drop_pct = newest.drop_pct,
-                        bars_ago = #px - newest.index,
+                        bars_ago = #px - newest.index, entry_delay = newest.confirm_index - newest.index + 1,
                         last_date = last.date, last_close = util_num(last.close),
                         pe_ttm = item.pe_ttm, pb = item.pb, roe = fin.roe, market_cap = item.market_cap,
                     }
@@ -314,15 +324,15 @@ local function collect(px, opts, fin)
     for _, window in ipairs(windows) do
         for _, drop in ipairs(drops) do
             local found = subnew_signals(px, { list_window = window, drop_pct = drop,
-                                               cooldown = opts.cooldown, require_profit = true, annual = fin })
+                                               cooldown = opts.cooldown, require_profit = true, annual = fin, confirm = opts.confirm })
             local rets, entries = {}, {}
             for _, e in ipairs(found.entries) do
-                local buy = px[e.index + 2]
+                local buy = px[e.confirm_index + 1]
                 local a = buy and util_num(buy.open)
-                if a and a > 0 and opts.confirm(px, e.index) then
+                if a and a > 0 then
                     -- barrier starts on index+1, including the entry session.
-                    entries[#entries + 1] = { index = e.index + 1, close = a }
-                    local to = px[e.index + 1 + horizon]
+                    entries[#entries + 1] = { index = e.confirm_index, close = a }
+                    local to = px[e.confirm_index + horizon]
                     local b = to and util_num(to.close)
                     if b then rets[#rets + 1] = (b / a - 1) * 100 end
                 end
@@ -470,7 +480,7 @@ function g_exports.subnew_backtest(opts)
         best = ranked[1],
         baseline = stats(base_rets),
         notes = util_json_array({
-            '网格与基准均要求信号日已公告的年报归母净利润为正。仅有快照所载年度，公告前样本排除。T+2 开盘买入，当天计第 1 日。',
+            '仅用快照中已公告且盈利的年报。跌破后未通过则在线下逐日重试。确认后次日开盘买入，当天计第 1 日。',
             string.format('%d 只完整历史的次新股汇总在一起算；另有 %d 只上市已久、日线被截断，' ..
                           '首日开盘价无从谈起，已排除。', #used, truncated_n),
             '基准是同样这些次新股、同一年窗口里随便哪天买的收益——也就是"买次新股但不要求它跌"。' ..

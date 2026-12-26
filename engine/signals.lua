@@ -67,7 +67,7 @@ local RULES = {
       title = function() return '次新股，跌破首日开盘价' end,
       -- subnew.scan answers two questions on one pass of the bars: `hits` is
       -- who is down enough RIGHT NOW (the web card's own question), `events`
-      -- is who just CROSSED the line within `days` — the one worth a push,
+      -- is who just confirmed within `days` — the one worth a push,
       -- the same unit breakout's own `hits` already are.
       hits_field = 'events',
       scan = function(opts)
@@ -75,7 +75,7 @@ local RULES = {
               days = math.max(1, math.min(cfg_int('SIGNALS_DAYS', 3), 20)),
               on_bars = opts.on_bars, batch = opts.batch })
       end,
-      fields = function(h) return { entry_delay = 2, via_range = h.via_range, confirm_date = h.confirm_date, market_confirm = h.market_confirm,
+      fields = function(h) return { entry_delay = h.entry_delay or 2, via_range = h.via_range, confirm_date = h.confirm_date, market_confirm = h.market_confirm,
                                     np_parent = h.np_parent, notice_date = h.notice_date,
                                     report_period = h.report_period, age = h.age, first_open = h.first_open, line = h.line,
                                     drop_pct = h.drop_pct } end,
@@ -111,7 +111,7 @@ function g_exports.signals_load()
     local kept, dropped = {}, {}
     for _, s in ipairs(doc.items) do
         local R = BY_ID[s.rule]
-        if R and (s.def == R.def or (s.rule == 'subnew' and s.def == 1)) then kept[#kept + 1] = s
+        if R and (s.def == R.def or (s.rule == 'subnew' and (s.def == 1 or s.def == 2))) then kept[#kept + 1] = s
         else dropped[s.rule] = (dropped[s.rule] or 0) + 1 end
     end
     for rule, n in pairs(dropped) do
@@ -138,7 +138,7 @@ local function prune()
     if keep <= 0 then return end
     local cut = util_date_add_days(util_today(), -keep)
     for i = #doc.items, 1, -1 do
-        if tostring(doc.items[i].signal_date) < cut then table.remove(doc.items, i) end
+        if tostring(doc.items[i].confirm_date or doc.items[i].signal_date) < cut then table.remove(doc.items, i) end
     end
 end
 
@@ -316,7 +316,7 @@ function g_exports.signals_list(opts)
     local cut = util_date_add_days(util_today(), -days)
     local within, first = {}, {}
     for _, s in ipairs(doc.items) do
-        if (not opts.rule or s.rule == opts.rule) and tostring(s.signal_date) >= cut then
+        if (not opts.rule or s.rule == opts.rule) and tostring(s.confirm_date or s.signal_date) >= cut then
             if opts.first_only then
                 local key = s.rule .. '|' .. s.code
                 if not first[key] or s.seq < first[key].seq then first[key] = s end
@@ -335,7 +335,7 @@ function g_exports.signals_list(opts)
                 annual = annual or market_annual_by_code()
                 local fin = annual[row.code]
                 if fin and fin.period == row.report_period and fin.notice == row.notice_date
-                    and fin.notice <= row.signal_date then row.roe = fin.roe end
+                    and fin.notice <= (row.confirm_date or row.signal_date) then row.roe = fin.roe end
             end
             row.roe_hint = subnew_roe_hint(row.roe)
             within[i] = row
@@ -344,7 +344,8 @@ function g_exports.signals_list(opts)
     table.sort(within, function(a, b)
         if opts.rule == 'subnew' and opts.sort == 'roe' then return subnew_roe_first(a, b) end
         if opts.first_only then return a.seq > b.seq end
-        if a.signal_date ~= b.signal_date then return tostring(a.signal_date) > tostring(b.signal_date) end
+        local ad, bd = a.confirm_date or a.signal_date, b.confirm_date or b.signal_date
+        if ad ~= bd then return tostring(ad) > tostring(bd) end
         return (a.seq or 0) < (b.seq or 0)
     end)
     local out, total = {}, #within

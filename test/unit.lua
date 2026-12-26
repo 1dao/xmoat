@@ -2026,7 +2026,29 @@ local function test_subnew()
     end
     index[71].close = 99
     seed_quote('idx:000300', index)
-    eq('falling index rejects the crossing', #confirmed(), 0)
+    local late = confirmed()[1]
+    eq('a rejected crossing retries on recovery', late.confirm_date, down[72].date)
+    eq('delayed confirmation keeps the crossing key', late.date, down[70].date)
+    eq('delayed entry follows actual confirmation', late.entry_delay, 3)
+    eq('lookback uses confirmation day', #subnew_scan({ universe = 'market', days = 9, offline = true }).events, 1)
+    eq('old confirmations do not recur', #subnew_scan({ universe = 'market', days = 8, offline = true }).events, 0)
+    local retry_grid = api_call('subnew.backtest', { universe = 'market', offline = true,
+        list_window = '120', drop = '60', horizon = 5, min_entries = 1 })
+    near('delayed grid uses day 73 open, not day 72', retry_grid.data.grid[1].avg, 0, 1e-9)
+    local function replay(rows, notice, pass)
+        return subnew_signals(rows, { list_window = 75, drop_pct = 60, cooldown = 60,
+            require_profit = true, annual = { np = 1, notice = notice },
+            confirm = function(_, i) return i + 1 >= pass end }).entries
+    end
+    local delayed = replay(down, down[74].date, 71)
+    eq('a later profit disclosure qualifies once', #delayed, 1)
+    eq('never use a future disclosure', delayed[1].confirm_index, 74)
+    eq('expired candidates cannot qualify', #replay(down, down[70].date, 77), 0)
+    local bounce = subnew_bars(80, {{from=70,close=40},{from=72,close=45}})
+    eq('leaving the zone cancels retries', #replay(bounce, down[70].date, 72), 0)
+    bounce[74].close = 39
+    eq('rejection does not consume cooldown', replay(bounce, down[70].date, 72)[1].index, 74)
+    eq('successful confirmation consumes cooldown', #replay(bounce, down[70].date, 71), 1)
     local history = subnew_bars(400, {})
     history[390].close = 101
     history[392].close = 50
@@ -2035,10 +2057,10 @@ local function test_subnew()
     history[391].close = 98
     for i = 1, 320 do history[i].close = 200 - i / 4 end
     seed_quote('idx:000300', history)
-    eq('falling bear market still rejects the crossing', #confirmed(), 0)
+    eq('bear decline waits until a later recovery', confirmed()[1].confirm_date, down[73].date)
     index[71].close = nil
     seed_quote('idx:000300', index)
-    eq('missing index close cannot confirm', #confirmed(), 0)
+    eq('missing index close waits for two valid closes', confirmed()[1].confirm_date, down[73].date)
     index[71].close = 100
     seed_quote('idx:000300', index)
     eq('flat index confirms on the following day', confirmed()[1].confirm_date, down[71].date)

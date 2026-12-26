@@ -1621,7 +1621,7 @@
     return [
       h('section', { class: 'card' },
         h('div', { class: 'card-head' }, h('h2', { text: `内置规则${number}：次新股，跌破首日开盘价` })),
-        h('p', { text: roeLegend + '仅看已公告年报归母净利润为正的次新股。首次跌破为 T 日，T+1 收盘确认后记录，T+2 开盘模拟买入。' }),
+        h('p', { text: roeLegend + '仅看已公告年报归母净利润为正的次新股。跌破后次日收盘起确认，未通过且仍在阈值内则逐日重试。每轮跌破仅推送一次。' }),
         form,
         h('p', { class: 'muted small mt', text:
           '还没有在全市场上定过“够可靠”的窗口和跌幅——用下面的回测网格自己查一遍，和' +
@@ -1644,7 +1644,7 @@
         `看了 ${res.checked} 只 · 上市 ${fmtCount(p.list_weeks)} 周以内 · ` +
         `相对首日开盘价跌 ${fmtPct(p.drop_pct, 0)} 以上` })));
     box.append(h('p', { class: 'muted small', text:
-      (p.market_confirm ? (p.allow_range ? '沪深 300 在 T+1 收盘不低于 T 日或处于震荡市即可确认。' : '沪深 300 在 T+1 收盘不低于 T 日即可确认。') : '已关闭指数确认。') +
+      (p.market_confirm ? (p.allow_range ? '沪深 300 收盘不低于前一交易日或处于震荡市即可确认。' : '沪深 300 收盘不低于前一交易日即可确认。') : '已关闭指数确认。') +
       '下表显示当前超跌候选，已确认信号见下方记录。' }));
     if (!res.hits.length) {
       box.append(h('p', { class: 'muted', text: '没有符合条件的股票。可以把跌幅门槛调低一些再看。' }));
@@ -1710,7 +1710,7 @@
     box.append(
       h('div', { class: 'card-head' }, h('h2', { text: '回测胜率' })),
       h('p', { class: 'muted', text:
-        '仅用市场快照中已公告且盈利的年报，公告前样本不参与。网格和基准均按 T+2 开盘模拟买入。在全市场次新股的历史上，把“上市多久”和“跌了多少”各扫几档，逐格统计持有一段时间后的胜率，' +
+        '仅用市场快照中已公告且盈利的年报，公告前样本不参与。网格和基准均按确认后次日开盘模拟买入。在全市场次新股的历史上，把“上市多久”和“跌了多少”各扫几档，逐格统计持有一段时间后的胜率，' +
         '和同一批次新股随便哪天买比。第一次要先把全市场日线抓一遍，跟上面筛选共用缓存。' }),
       h('div', { class: 'field-actions' }, run),
       out);
@@ -1799,13 +1799,13 @@
       }
       box.append(h('div', { class: 'card-head' },
         h('h2', { text: collection ? (rule === 'subnew' ? '内置规则1（次新股）' : '内置规则2（横盘周线突破）') : '信号记录' }),
-        h('span', { class: 'muted', text: `${res.total} 只 · ${byRoe ? '年报 ROE 从高到低' : collection ? '按首次加入，新的在前' : '按信号日，新的在前'}` }),
+        h('span', { class: 'muted', text: `${res.total} 只 · ${byRoe ? '年报 ROE 从高到低' : collection ? '按首次加入，新的在前' : rule === 'subnew' ? '按确认日，新的在前' : '按信号日，新的在前'}` }),
         h('span', { class: 'spacer' }),
         rule === 'subnew' ? h('button', { type: 'button', class: 'btn btn-quiet',
           text: byRoe ? '按时间排序' : '按 ROE 排序', onclick: () => { byRoe = !byRoe; load(); } }) : null,
         collection ? null : seg));
       box.append(h('p', { class: 'muted small', text:
-        (rule === 'subnew' ? roeLegend + '新版以 T+2 开盘价为基准，买入当天计第 1 日。旧版沿用加入日收盘价。未到期显示 —。' :
+        (rule === 'subnew' ? roeLegend + '新版以确认后次日开盘价为基准，买入当天计第 1 日。旧版沿用加入日收盘价。未到期显示 —。' :
         '以加入时最新交易日的收盘价为基准，次日 / 三日 / 周 / 月为之后第 1 / 3 / 5 / 20 个交易日的累计涨幅，未到期显示 —。截至最新涨幅随每日筛选更新，行情日期见“最新”。') +
         (collection ? '每日默认规则筛选命中后自动归入本模块，不混入手动自选；同股再次命中不重置加入时间。仅保留信号记录保留期内的数据。' : '') }));
 
@@ -1856,9 +1856,9 @@
       h('td', { class: 'col-name' }, h('span', { class: 'name', text: s.name || s.code, title: s.name || s.code }),
         h('span', { class: 'code', text: s.code })),
       h('td', { 'data-label': '板块', text: s.industry || '—' }),
-      h('td', { class: 'date', 'data-label': '信号日', text: s.signal_date }),
+      h('td', { class: 'date', 'data-label': '信号日', text: s.signal_date }, s.entry_delay > 2 ? h('span', { class: 'sub', text: s.confirm_date + ' 延迟确认' }) : null),
       s.rule === 'subnew' ? h('td', { 'data-label': '模拟买入' },
-        !s.entry_delay ? '旧版 · 加入日收盘' : s.entry_date ? s.entry_date + ' · ' + fmtNum(s.entry_open) : '等待 T+2 开盘',
+        !s.entry_delay ? '旧版 · 加入日收盘' : s.entry_date ? s.entry_date + ' · ' + fmtNum(s.entry_open) : '等待确认后次日开盘',
         s.entry_delay ? h('span', { class: 'sub', text: s.via_range ? '沪深300震荡放行' : s.market_confirm ? '沪深300止跌' : '未启用指数确认' }) : null) :
       h('td', { 'data-label': '大盘', text: (REGIME_WORD[s.regime] || '—') + (s.pushed === 'held' ? '，未推送' : '') }),
       h('td', { class: 'date', 'data-label': '加入', text: fmtTime(s.added_at) }),

@@ -969,7 +969,7 @@ local function install_strategy()
             local p = subnew_universe_params()
             p.list_window = { type = 'integer', doc = '上市多少个交易日以内算次新股，默认 SUBNEW_LIST_WINDOW（300，约 60 周）' }
             p.drop = { type = 'number', doc = '相对首日开盘价至少跌多少 %，默认 SUBNEW_DROP_PCT（60）' }
-            p.days = { type = 'integer', doc = '最近几个交易日内首次跌破的都算，默认只看当日' }
+            p.days = { type = 'integer', doc = '最近几个交易日内确认的都算，默认只看当日' }
             p.record = { type = 'boolean',
                          doc = '按内置默认参数扫描时，把新发现的记入信号记录（signals.list?rule=subnew）并推送' }
             return p
@@ -1064,7 +1064,7 @@ local function install_strategy()
         params = {
             sort = { type = 'string', enum = { 'roe' }, doc = '次新股按年报 ROE 降序，缺失排末尾' },
             first_only = { type = 'boolean', doc = '每条规则每股仅取窗口内首次加入的记录' },
-            days = { type = 'integer', doc = '最近多少天的信号（按信号日），默认 30' },
+            days = { type = 'integer', doc = '最近多少天的信号（次新股按确认日，其余按信号日），默认 30' },
             limit = { type = 'integer', doc = '最多返回多少条，默认 500' },
             rule = { type = 'string', enum = { 'breakout', 'subnew' },
                      doc = '只看某条内置规则；不给就每条规则都有，混在一起' },

@@ -78,7 +78,7 @@
 | `rotation.rules` | `GET /api/v1/rotation/rules` | — | `RotationRules`：规则 3、4 的说明，不触发扫描或推送 |
 | `subnew.scan` | `GET /api/v1/subnew/scan` | `list_window?`，`drop?`，`days?`，`record?`，`codes?` / `universe?` / `limit?` | `SubnewScan`：上市 `list_window` 个交易日内、相对首日开盘价跌了 `drop%` 以上的股票 |
 | `subnew.backtest` | `GET /api/v1/subnew/backtest` | `list_window?`（逗号分隔），`drop?`（逗号分隔），`horizon?`，`cooldown?`，`objective?`，`min_entries?`，`codes?` / `universe?` / `limit?` | `Sweep`：网格回测（上市天数 × 跌幅），和"买同一批次新股但不要求它跌"的基准比 |
-| `signals.list` | `GET /api/v1/signals` | `days?`（默认 30，按信号日），`limit?`（默认 500），`rule?`（breakout/subnew；不给就混在一起），`first_only?`（默认 false，启用后在日期窗口内按规则和股票取最早加入记录，按加入序号倒序，再应用 limit，total 为分组后总数） | `SignalList`：内置规则的信号记录与之后的涨幅 |
+| `signals.list` | `GET /api/v1/signals` | `days?`（默认 30，次新股按确认日，其余按信号日），`limit?`（默认 500），`rule?`（breakout/subnew；不给就混在一起），`first_only?`（默认 false，启用后在日期窗口内按规则和股票取最早加入记录，按加入序号倒序，再应用 limit，total 为分组后总数） | `SignalList`：内置规则的信号记录与之后的涨幅 |
 | `signals.run` | `POST /api/v1/signals/run` | `rule?`（不给就每条规则都跑） | `{added, rules: {[rule]: RunSummary}, problems?}`：按默认参数把全市场跑一遍、记下新发现的并推送；收盘后的检查也做这件事 |
 | `review.daily` | `GET /api/v1/review` | `offline?`，`force?`，`top?`（默认 5） | `Review`：大盘、结构、自选三段 |
 | `review.sectors` | `GET /api/v1/review/sectors` | `kind?`（industry/concept），`offline?`，`force?` | 板块涨跌表；缓存 `REVIEW_SECTOR_TTL_MIN` 分钟 |
@@ -545,9 +545,11 @@ type SubnewScan = {
 `subnew.scan` 只看还没被 `QUOTE_MAX_DAYS` 截断的日线：一只上市已久的股票，缓存里第一天
 不是它的上市日，这样的股票被跳过，不算在 `hits` 或 `skipped` 里，只出现在 `checked` 的计数里。
 `hits` 展示当前超跌且年报盈利的候选。新版 `events` 只保留确认通过的信号，`days` 按确认日计算。
-首次跌破为 T，要求市场快照年报的公告日不晚于 T 且归母净利润为正。T+1 收盘确认，
-默认沪深 300 两日收盘均可用且 T+1 不低于 T 或 T+1 属于震荡市（两日收盘均须为正）。扫描参数 allow_range 对应 SUBNEW_ALLOW_RANGE（默认 1），设为 0 恢复原条件。事件和信号记录的 via_range 为 true 表示仅因震荡市而通过。`SUBNEW_MARKET_CONFIRM=0` 取消指数条件，保留等待期。
-`params.market_confirm`、`params.entry_delay` 返回开关和模拟买入延迟。
+首次收盘跌至首日开盘价的 40% 或以下为 T。若 T 日已有合格年报，保留次一交易日确认机会，即使次日反弹也可确认。
+未通过时，在上市窗口内且收盘仍在阈值内逐日重试，允许确认当日新公告的年报。归母净利润须为正，ROE 不得为负，缺失 ROE 允许。
+默认沪深 300 在个股确认日及前一交易日收盘均须为正，且不下跌或确认日为震荡市（via_range）。SUBNEW_ALLOW_RANGE=0 取消震荡例外，SUBNEW_MARKET_CONFIRM=0 跳过指数检查，仍须等到次日收盘。
+每轮跌破只确认一次，回到线上取消等待。两次确认至少间隔 SUBNEW_COOLDOWN 个交易日，冷却期间再次跌破可等到期后确认。
+事件 date、记录 signal_date 和去重键沿用跌破日。days 回溯、记录保留及排序按 confirm_date。params.entry_delay 为最短延迟，事件及记录 entry_delay 为跌破到模拟买入的实际交易日数。
 
 规则 1 候选和确认事件按年报 ROE 降序排列，缺失排最后。信号记录通过 `rule=subnew&sort=roe` 在分页前按同一方式排序，省略排序参数沿用时间顺序。候选、事件和记录的 `roe_hint` 为 ROE 分档提示。历史补录缺失 ROE 时仅使用报告期与公告日均一致的市场快照补显。
 
@@ -578,7 +580,7 @@ type SignalList = {
     // breakout 的字段：
     ma?: number, above?: number, width?: number, day_gain?: number,
     regime?: string,                        // 信号日大盘的状态
-    // subnew 新版 def=2 的 returns 改按 T+2 开盘，买入日算第 1 日，未买入时为空。
+    // subnew def=3 的 returns 按确认后下一交易日开盘，买入日算第 1 日，未买入时为空。
     // def=1 历史记录继续按加入日收盘。since_added_pct 始终按加入日收盘。
     entry_delay?: number, confirm_date?: string, market_confirm?: boolean,
     entry_date?: string, entry_open?: number, np_parent?: number, notice_date?: string, report_period?: string,
