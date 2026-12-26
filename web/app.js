@@ -169,8 +169,8 @@
     }
     if (page === 'review') return renderReview(token);
     if (page === 'commodities') return renderCommodities(token);
-    return renderWatchlist(token, location.hash === '#/watch/subnew' ? 'subnew'
-      : location.hash === '#/watch/breakout' ? 'breakout' : 'manual');
+    const watch = location.hash.match(/^#\/watch\/(subnew|breakout|gainers|low_pe)$/);
+    return renderWatchlist(token, watch ? watch[1] : 'manual');
   }
 
   function stale(token) { return token !== renderToken; }
@@ -304,15 +304,48 @@
     return h('div', { class: 'seg', role: 'navigation', 'aria-label': '自选分组' },
       ...[['manual', '手动自选', '#/'], ['subnew', '内置规则1（次新股）', '#/watch/subnew'],
         ['breakout', '内置规则2（横盘周线突破）', '#/watch/breakout'],
-        ['gainers', '内置规则3（板块强势股）', '#/screen/rules/3'],
-        ['low_pe', '内置规则4（板块低估值股）', '#/screen/rules/4'],
+        ['gainers', '内置规则3（板块强势股）', '#/watch/gainers'],
+        ['low_pe', '内置规则4（板块低估值股）', '#/watch/low_pe'],
         ['policy', '内置规则5（国家政策）', '#/screen/rules/5']].map(([id, label, href]) =>
         h('a', { href, text: label, 'aria-current': id === selected ? 'page' : 'false' })));
+  }
+
+  function rotationHistoryCard(rule, { items, averages, counts }) {
+    const keys = ['1', '3', '5', '20'];
+    const labels = ['信号日', '板块', '排名', '股票', '入选时三日涨幅', '入选时 PE',
+      ...keys.map(k => k + ' 日后'), '至今涨幅', '行情截至'];
+    const card = h('section', { class: 'card' },
+      h('div', { class: 'card-head' }, h('h2', { text: '入选历史 · ' + items.length + ' 次' }),
+        h('a', { href: rule === 'gainers' ? '#/screen/rules/3' : '#/screen/rules/4', text: '查看筛选条件' })),
+      h('p', { class: 'muted small', text: '取最近 500 条全局提醒中的入选记录，同股多次入选分别统计。以信号日收盘为基准，按后续交易日计算累计涨跌幅。缺行情或未到期显示 —，不计入均值。' }));
+    if (!items.length) {
+      card.append(h('p', { text: '暂无入选记录。收盘检查选出股票后会在这里显示。' }));
+      return card;
+    }
+    card.append(h('p', { text: '平均涨跌幅　' + keys.map(k =>
+      k + ' 日后 ' + fmtGain(averages[k]) + '（' + (counts[k] || 0) + ' 次）').join('　') }),
+      h('div', { class: 'table-wrap' }, h('table', { class: 'watch-table compact-watch' },
+        h('thead', {}, h('tr', {}, labels.map(text => h('th', { text })))),
+        h('tbody', {}, items.map(s => h('tr', {}, [
+          s.signal_date, s.industry, s.rank, h('a', { href: '#/stock/' + s.code, text: s.name + ' ' + s.code }),
+          fmtGain(s.change_pct), fmtNum(s.pe_ttm, 2), ...keys.map(k => fmtGain(s.returns?.[k])),
+          fmtGain(s.returns?.latest), s.last_date || '—',
+        ].map((value, i) => h('td', { 'data-label': labels[i] }, value))))))));
+    return card;
   }
 
   async function renderWatchlist(token, selected = 'manual') {
     document.title = '自选 · xmoat';
     const tabs = watchTabs(selected);
+    if (selected === 'gainers' || selected === 'low_pe') {
+      const show = node => setView(h('h1', { text: '自选' }), tabs, node);
+      show(loading());
+      try {
+        const data = await api('GET', '/api/v1/rotation/history?rule=' + selected);
+        if (!stale(token)) show(rotationHistoryCard(selected, data));
+      } catch (e) { if (!stale(token)) show(errorCard(e, route)); }
+      return;
+    }
     if (selected !== 'manual') {
       const record = signalsCard(token, selected, true);
       setView(h('div', { class: 'page-head' }, h('h1', { text: '自选' })), tabs, record.node);

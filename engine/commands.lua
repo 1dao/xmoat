@@ -917,6 +917,18 @@ local function install_strategy()
     })
 
     api_define({
+        name = 'rotation.history', method = 'GET', path = '/api/v1/rotation/history',
+        summary = '板块规则历史入选及后续涨跌幅',
+        params = { rule = { type = 'string', required = true, doc = 'gainers 或 low_pe' } },
+        handler = function(p)
+            if p.rule ~= 'gainers' and p.rule ~= 'low_pe' then
+                return nil, 'bad_request', 'rule 应为 gainers 或 low_pe'
+            end
+            return signals_rotation_history(alerts_list({ code = 'rotation', limit = 500 }), p.rule)
+        end,
+    })
+
+    api_define({
         name = 'rotation.rules', method = 'GET', path = '/api/v1/rotation/rules',
         summary = '内置规则 3、4 的行业信号、个股筛选、排序和预测口径',
         handler = function() return rotation_rules() end,

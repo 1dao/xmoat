@@ -2611,6 +2611,23 @@ local function test_market()
     eq('before Beijing midnight', signals_watch_returns('600002', before .. 'T15:59:59Z'), nil)
     local _, _, midnight = signals_watch_returns('600002', before .. 'T16:00:00Z')
     eq('Beijing midnight uses the next trading date', midnight, today)
+    do
+        local pick = { code = '600002' }
+        local hit = { gainers = { pick }, low_pe = {} }
+        local history = {}
+        for _, offset in ipairs({ 1, 0 }) do
+            history[#history + 1] = { kind = 'rotation', candidate_rules = true,
+                date = util_date_add_days(today, offset), hits = { hit } }
+        end
+        local result = signals_rotation_history(history, 'gainers')
+        eq('repeat selections retained', #result.items, 2)
+        eq('missing signal day never uses previous close', result.items[1].returns.latest, nil)
+        eq('only priced selections count', result.counts['3'], 1)
+        near('rotation three day average', result.averages['3'], 300 / 22, 1e-6)
+        eq('rotation rules independent', #signals_rotation_history(history, 'low_pe').items, 0)
+        eq('rotation snapshot unchanged', pick.returns, nil)
+        eq('reject unknown rotation rule', api_call('rotation.history', { rule = 'unknown' }).error.code, 'bad_request')
+    end
     local manual_returns = signals_watch_returns('600002', today .. 'T12:00:00')
     near('manual watchlist shares the same horizon calculation', manual_returns['3'], horizons.returns['3'], 1e-6)
     eq('a watch added before available prices has no invented baseline',

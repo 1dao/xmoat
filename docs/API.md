@@ -75,6 +75,7 @@
 | `strategy.scan` | `GET /api/v1/strategy/scan` | `rule?`，`ma_days?` 或 `ma_weeks?`，`flat_lookback?` 或 `flat_weeks?`，`above_pct?`，`flat_max?`，`days?`，`cooldown?`，`record?`，`codes?` / `universe?` / `limit?` | `Scan`：最近 `days` 个交易日里首次突破的股票 |
 | `strategy.rules` | `GET /api/v1/strategy/rules` | — | `Rule[]`：内置规则及其参数，默认值来自配置 |
 | `policy.list` | `GET /api/v1/policy` | — | `PolicyWatch` 规则 5 本地历史，读取不会触发采集或推送 |
+| `rotation.history` | `GET /api/v1/rotation/history` | `rule=gainers`（3）或 `low_pe`（4） | 从最近 500 条全局提醒提取每次入选，按提醒倒序。 `items` 含原候选字段、signal_date、industry、rank、last_date、last_close、since_signal_pct、returns。以缓存前复权信号日收盘为基准，returns 的 1/3/5/20 为后续交易日累计涨跌幅（%），latest 为截至缓存末日涨跌幅。缺基准或未到期则缺值。averages、counts 按各固定期限统计有效样本的等权均值及次数。 |
 | `rotation.rules` | `GET /api/v1/rotation/rules` | — | `RotationRules`：规则 3、4 的说明，不触发扫描或推送 |
 | `subnew.scan` | `GET /api/v1/subnew/scan` | `list_window?`，`drop?`，`days?`，`record?`，`codes?` / `universe?` / `limit?` | `SubnewScan`：上市 `list_window` 个交易日内、相对首日开盘价跌了 `drop%` 以上的股票 |
 | `subnew.backtest` | `GET /api/v1/subnew/backtest` | `list_window?`（逗号分隔），`drop?`（逗号分隔），`horizon?`，`cooldown?`，`objective?`，`min_entries?`，`codes?` / `universe?` / `limit?` | `Sweep`：网格回测（上市天数 × 跌幅），和"买同一批次新股但不要求它跌"的基准比 |

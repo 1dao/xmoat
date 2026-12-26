@@ -196,6 +196,43 @@ end
 
 -- The manual watchlist uses the same close-to-close horizons. On weekends
 -- its baseline is the last trading bar on or before the addition date.
+-- Keep repeat selections and the original rank. Reprice on one adjusted
+-- series per stock, requiring the exact signal day even after suspensions.
+function g_exports.signals_rotation_history(events, rule)
+    local items, by_code = {}, {}
+    for _, e in ipairs(events) do
+        if e.kind == 'rotation' and e.candidate_rules then
+            for _, hit in ipairs(e.hits or {}) do
+                for rank, stock in ipairs(hit[rule] or {}) do
+                    local row = util_copy(stock)
+                    row.signal_date, row.added_date = e.date, e.date
+                    row.industry, row.rank = hit.industry, rank
+                    items[#items + 1] = row
+                    local group = by_code[row.code] or {}
+                    group[#group + 1] = row
+                    by_code[row.code] = group
+                end
+            end
+        end
+    end
+    local sums, counts, averages = {}, {}, {}
+    for code, rows in pairs(by_code) do
+        local cached = quote_load(code)
+        for _, row in ipairs(rows) do
+            update_returns(row, cached and cached.rows)
+            row.added_date = nil
+            for key, value in pairs(row.returns or {}) do
+                if key ~= 'latest' then
+                    sums[key] = (sums[key] or 0) + value
+                    counts[key] = (counts[key] or 0) + 1
+                    averages[key] = sums[key] / counts[key]
+                end
+            end
+        end
+    end
+    return { items = util_json_array(items), averages = averages, counts = counts }
+end
+
 function g_exports.signals_watch_returns(code, added_at)
     local cached = quote_load(code)
     if not cached or not cached.rows or not added_at then return nil end
