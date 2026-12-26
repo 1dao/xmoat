@@ -432,9 +432,18 @@ type MarketList = {
 }
 
 type PolicyWatch = {
+  queued: number, last_grade?: string,
+  daily?: { date: string, batches: number, parsed: number, matched: number, body: number, graded: number },
+  grades: { S: number, A: number, B: number, C: number },
+  delivery: { sent: number, pending: number, failed: number, skipped: number },
+  sources: { name: string, checked: string, parsed: number, error?: string, fallback?: boolean }[],
+  stats?: { parsed: number, duplicate: number, expired: number, excluded: number,
+    unmatched: number, matched: number, body: number, body_errors: number, body_deferred: number },
   enabled: boolean, filters: string, last_check?: string, warning?: string,
   items: { id: string, title: string, url: string, source: string,
     date: string, first_seen: string, signal_day: string, market_day: string,
+    confirmed_at?: string, track_from?: string,
+    body_targets?: Record<string, {reason: string, indirect: boolean}>,
     grade: 'S' | 'A' | 'B' | 'C',
     hits: { industry: string, grade: 'S' | 'A' | 'B' | 'C', reason: string,
       count: number, coverage: number, last?: string, c1?: boolean, hot: boolean,
@@ -443,7 +452,8 @@ type PolicyWatch = {
 }
 type PolicyStock = { code: string, name: string, change_pct: number, pe_ttm: number,
                      ma20_bias_pct: number, turnover: number }
-// date 为来源发布日期，first_seen 和 last_check 为北京时间。signal_day 为早间观察日期，
+// stats 为最近批次（重试只统计失败来源），grades 为已保存记录，delivery 仅统计现存政策提醒日志。
+// date 为来源发布日期，first_seen 和 last_check 为北京时间。signal_day 为评级日期，09:30 起确认时以 track_from 限制跟踪起始日，
 // market_day 为计算信号所用的收盘日期。行业 rank、r2、r5 见 METRICS，尚未观测时省略。
 // count 是近 20 日 A/B 命中日数，coverage 是其中有效日数，last 为最近命中日。
 

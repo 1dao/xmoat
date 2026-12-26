@@ -364,6 +364,11 @@ function g_exports.alerts_run()
             end
         end
 
+        if signals_daily() and cfg_bool('ROTATION_DAILY',true) then
+            local checked,why=policy_check()
+            if not checked then problems[#problems+1]={kind='policy',error=why} end
+        end
+
         -- A background flush started by an earlier refresh may still be
         -- sending; it cannot see what this run recorded, and flushing now
         -- would only report busy and leave those alerts for tomorrow's check.

@@ -3847,6 +3847,71 @@ local function test_policy_watch()
     local first,other=body:find('规则5',1,true),body:find('普通板块测试',1,true)
     check('policy precedes other pending alerts',first and other and first<other,body)
     eq('policy history independent of alert log',#api_call('policy.list').data.items,1)
+    local days={from='2030-06-03',to=day,set={['2030-06-07']=true,[day]=true}}
+    check('holiday and weekend do not consume policy sessions',policy_fresh('2030-06-03','2030-06-11',days))
+    check('fourth session expires',not policy_fresh('2030-06-03','2030-06-12',days))
+    for i,domain in ipairs({'miit','mof','mofcom','nea','mot','most','mohurd','pbc'}) do
+        local link='<li><a href="https://www.'..domain..'.gov.cn/notice.html">关于促进储能发展的通知</a>2030-06-10</li>'
+        eq('directory parser '..domain,#policy_parse(i+2,link),1)
+    end
+    local ministry='<li><a href="https://nys.mof.gov.cn/zhengce/203006/t20300610_321.htm">关于支持农业现代化的通知</a>2030-06-10</li>'
+    eq('ministry subdomain allowed',#policy_parse(4,ministry),1)
+    eq('untrusted ministry domain excluded',#policy_parse(4,ministry:gsub('nys.mof','notmof')),0)
+    eq('table date with Chinese separators',#policy_parse(7,'<tr><td><a href="/a.html">推进铁水联运发展</a></td><td>2030年06月10日</td></tr>'),1)
+    for _,x in ipairs({{'铁水联运','航运港口'},{'数据赋能','软件开发'},{'重大项目建设','基础建设'}}) do
+        local one={day=day,boards={[x[2]]={count=0,recent=0,change_pct=0}}}
+        eq('direct match '..x[1],policy_build({title='关于推进'..x[1],date=day,id='x',source='test',url='url'},one,day).grade,'B')
+    end
+    local calls=0
+    __net_set_transport(function(url,opts)
+        if opts.method=='POST' then sends=sends+1; return {status=200,body='{"errcode":0}'} end
+        if url:find('content_123',1,true) then
+            return {status=200,body='<article>加快电网建设</article>'}
+        end
+        if url:find('ZUIXIN',1,true) then
+            calls=calls+1
+            return {status=200,body=gov:gsub(title,'关于推进重点领域发展的通知'):gsub(day:gsub('%-','%%-'),'2030-06-07')}
+        end
+        return {status=503,body=''}
+    end)
+    local later={date='2030-06-11',hm='11:10',iso_wday=2,epoch=100000}
+    store_save('policy_boards',{day='2030-05-01',boards=snap.boards})
+    local failed,blocked=policy_run(later,'11:00',{morning=true,force=true})
+    check('partial failure and stale snapshot both visible',failed and blocked)
+    eq('body match stays queued',policy_list().queued,1)
+    eq('failed slot not marked done',store_load('policy').slots['11:00'],nil)
+    store_save('policy_boards',snap)
+    policy_run(later,'11:00',{morning=true,retry=true})
+    eq('successful directory not requested on retry',calls,1)
+    eq('policy before snapshot remains eligible after 09:15',#policy_list().items,2)
+    eq('late policy delivered once',sends,2)
+    policy_run(later,'11:00',{morning=true,force=true})
+    eq('hourly overlap does not resend',sends,2)
+    eq('diagnostics show no pending candidates',policy_list().queued,0)
+    eq('diagnostics count delivery',policy_list().delivery.sent,2)
+    eq('late entry never uses a past open',policy_list().items[1].track_from,'2030-06-12')
+    eq('retry does not erase daily matches',policy_list().daily.matched,1)
+    local gov_calls,fail_calls=0,0
+    __net_set_transport(function(url,opts)
+        if url:find('ZUIXIN',1,true) then gov_calls=gov_calls+1; return {status=200,body=gov} end
+        if url:find('ndrc',1,true) then fail_calls=fail_calls+1 end
+        return {status=503,body=''}
+    end)
+    __signals_set_daily(true)
+    local function tick(hm,sec)
+        policy_tick({date='2030-06-11',hm=hm,iso_wday=2,epoch=100000+sec})
+    end
+    tick('11:21',0)
+    tick('11:22',60)
+    eq('startup once outside old morning slot',gov_calls,1)
+    tick('11:26',300)
+    eq('retry only failed feeds',gov_calls,1)
+    eq('five minute retry',fail_calls,2)
+    tick('11:45',1440)
+    eq('no tight retry loop',fail_calls,2)
+    tick('12:00',2340)
+    eq('hourly rescan',gov_calls,2)
+    __signals_set_daily(false)
     __notify_set_channels(nil)
     __net_set_transport(nil)
 end

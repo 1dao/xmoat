@@ -127,7 +127,7 @@ local function tick()
     if #due == 0 then
         if first and signals_daily() then
             local day = calendar_archive_day()
-            if not day and clock.hm < '09:15' then
+            if not day and clock.hm < '15:00' then
                 day = calendar_archive_day(util_date_add_days(clock.date, -1) .. 'T10:00:00Z')
             end
             if day then

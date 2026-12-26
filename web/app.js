@@ -1142,13 +1142,34 @@
     return group;
   }
 
+  function policyDiagnostics(data) {
+    const s = data.stats;
+    const daily = data.daily;
+    const g = data.grades;
+    const d = data.delivery;
+    return h('section', { class: 'card' },
+      h('h2', { text: '采集与推送' }),
+      h('p', { text: (data.enabled ? '定时采集已配置' : '定时采集未开启') +
+        ' · 最近检查 ' + (data.last_check || '尚无记录') + ' · 最近完成评级检查 ' + (data.last_grade || '尚无记录') }),
+      data.warning ? h('p', { text: data.warning }) : null,
+      daily ? h('p', { text: daily.date + ' · 采集 ' + daily.batches + ' 批 · 新增匹配 ' + daily.matched +
+        '（正文 ' + daily.body + '） · 完成评级 ' + daily.graded }) : null,
+      s ? h('p', { text: '最近一批（重试时仅统计重试来源） · 解析 ' + s.parsed + ' · 超出日期范围 ' + s.expired +
+        ' · 重复 ' + s.duplicate + ' · 标题排除 ' + s.excluded + ' · 未匹配 ' + s.unmatched +
+        ' · 新增匹配 ' + s.matched + '（正文 ' + s.body + '） · 正文读取失败 ' + s.body_errors + ' · 暂缓读取 ' + s.body_deferred }) : null,
+      g ? h('p', { text: '待评级 ' + data.queued + ' · 已保存记录  S ' + g.S + ' / A ' + g.A + ' / B ' + g.B + ' / C ' + g.C }) : null,
+      d ? h('p', { text: '现存提醒日志 · 已发送 ' + d.sent + ' · 待发送 ' + d.pending + ' · 失败 ' + d.failed + ' · 跳过 ' + d.skipped }) : null,
+      data.sources?.length ? h('details', {}, h('summary', { text: '各来源最近检查结果' }),
+        ...data.sources.map(x => h('p', { class: 'muted small', text: x.name + (x.fallback ? '（官网首页补查）' : '') + ' · ' + x.checked + ' · ' + (x.error || '解析 ' + x.parsed + ' 条') }))) : null);
+  }
+
   function policyCard(item) {
-    const link = /^https:\/\/www\.(ndrc\.)?gov\.cn\//.test(item.url);
+    const link = /^https:\/\/(?:[a-z0-9-]+\.)+gov\.cn\//.test(item.url);
     return h('section', { class: 'card' },
       h('h2', { text: item.grade + '级 · ' + item.title }),
-      h('p', { class: 'muted small' }, item.source + ' · 发布 ' + item.date + ' · 首次采集 ' + item.first_seen,
+      h('p', { class: 'muted small' }, item.source + (item.body_targets ? ' · 正文匹配' : ' · 标题匹配') + ' · 发布 ' + item.date + ' · 首次采集 ' + item.first_seen,
         link ? h('a', { href: item.url, target: '_blank', rel: 'noopener noreferrer', text: ' 查看原文 ↗' }) : null),
-      h('p', { text: '信号日 ' + item.signal_day + ' · 行情截至 ' + item.market_day }),
+      h('p', { text: '确认 ' + (item.confirmed_at || item.signal_day) + (item.track_from ? ' · 从下一交易日跟踪' : '') + ' · 行情截至 ' + item.market_day }),
       ...item.hits.map(b => h('div', {},
         h('h3', { text: b.grade + '级 · ' + b.industry + ' · ' + b.reason + (b.c1 ? ' · 首次异动' : '') + (b.hot ? ' · 偏热' : '') }),
         h('p', { text: '三日 ' + fmtPct(b.change_pct) + ' · 潜伏 ' + b.count + ' 次（有效 ' + b.coverage + '/20 日）' + (b.last ? ' · 最近 ' + b.last : '') }),
@@ -1190,13 +1211,12 @@
         setView(h('h1', { text: '规则5 · 国家政策驱动' }), screenTabs(tab),
           h('section', { class: 'card rotation-guide' },
             h('h2', { text: '规则说明' }),
-            h('p', { text: '按中国政府网、国家发改委的政策标题匹配行业。北京时间 20:00 和工作日 08:30 查新，09:00 优先推送。没有匹配政策时不推送。' }),
+            h('p', { text: '采集政府及部委政策，标题无法确定行业时限量检查正文。启动和每小时采集，08:30 加采。工作日 09:00 起评级，收盘前补查，按政策去重。' }),
             h('p', { text: 'S 级为近 20 个交易日至少两天命中 A/B，A 级为近 10 日命中 A/B 或最新收盘出现 C1。B 级只观察直接相关行业，C 级间接关联仅在网页展示。' }),
             h('p', { text: 'S、A 级各行业取三日涨幅最高和滚动 PE 最低的各 3 只。' + data.filters }),
-            h('p', { class: 'muted small', text: '分级表示观察顺序。偏热表示当日行业涨幅前十或三日涨幅超过 2%，仅作提示。标题关联可能有误，请核对原文。跟踪从信号日起首个交易日的行业排名，以及该日开盘到第 2、5 日收盘的行业等权毛收益。' }),
-            h('p', { text: data.enabled ? '最近采集（北京时间） ' + (data.last_check || '等待首次采集') : '自动采集未启用' }),
-            data.warning ? h('p', { text: data.warning }) : null),
-          !data.items.length ? h('div', { class: 'card empty', text: '暂无匹配的国家政策。' }) : null,
+            h('p', { class: 'muted small', text: '分级表示观察顺序。偏热表示当日行业涨幅前十或三日涨幅超过 2%，仅作提示。行业关联需核对原文。09:30 起确认的信号顺延至下一交易日跟踪。显示起始交易日的行业排名，以及该日开盘到第 2、5 日收盘的行业等权毛收益。' })),
+          policyDiagnostics(data),
+          !data.items.length ? h('div', { class: 'card empty', text: data.queued ? '已有候选，等待评级。' : !data.last_check ? '尚未执行采集。' : '暂无已评级政策，请查看采集结果。' }) : null,
           ...data.items.map(policyCard));
       } catch (e) { if (!stale(token)) setView(errorCard(e, route)); }
       return;
